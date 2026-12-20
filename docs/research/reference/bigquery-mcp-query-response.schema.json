@@ -1,0 +1,342 @@
+{
+ "$comment": "Output schema shared by execute_sql, execute_sql_readonly and get_query_results (BigQuery remote MCP, fetched 2026-12-19).",
+ "$defs": {
+  "DataGovernanceTagsInfo": {
+   "properties": {
+    "dataGovernanceTags": {
+     "additionalProperties": {
+      "type": "string"
+     },
+     "description": "Optional. The data governance tags added to this field are used for field-level access control. Only one data governance tag is currently supported on a field. Tag keys are globally unique. Tag key is expected to be in the namespaced format, for example \"parent-id/pii\" where parent-id is the ID of the parent organization or project resource for this tag key. Tag value is expected to be the short name, for example \"sensitive\". See [Tag definitions](https://cloud.google.com/iam/docs/tags-access-control#definitions) for more details. For example: \"parent-id/pii\": \"sensitive\", \"myProject/cost_center\": \"sales\"",
+     "type": "object"
+    }
+   },
+   "type": "object"
+  },
+  "DataPolicyList": {
+   "description": "A list of data policy options. For more information, see [Mask data by applying data policies to a column](https://docs.cloud.google.com/bigquery/docs/column-data-masking#data-policies-on-column).",
+   "properties": {
+    "dataPolicies": {
+     "description": "Contains a list of data policy options. At most 9 data policies are allowed per field.",
+     "items": {
+      "$ref": "#/$defs/DataPolicyOption"
+     },
+     "type": "array"
+    }
+   },
+   "type": "object"
+  },
+  "DataPolicyOption": {
+   "description": "Data policy option. For more information, see [Mask data by applying data policies to a column](https://docs.cloud.google.com/bigquery/docs/column-data-masking#data-policies-on-column).",
+   "properties": {
+    "name": {
+     "description": "Data policy resource name in the form of projects/project_id/locations/location_id/dataPolicies/data_policy_id.",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "ErrorProto": {
+   "description": "Error details.",
+   "properties": {
+    "debugInfo": {
+     "description": "Debugging information. This property is internal to Google and should not be used.",
+     "type": "string"
+    },
+    "location": {
+     "description": "Specifies where the error occurred, if present.",
+     "type": "string"
+    },
+    "message": {
+     "description": "A human-readable description of the error.",
+     "type": "string"
+    },
+    "reason": {
+     "description": "A short error code that summarizes the error.",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "FieldElementType": {
+   "description": "Represents the type of a field element.",
+   "properties": {
+    "type": {
+     "description": "Required. The type of a field element. For more information, see TableFieldSchema.type.",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "ForeignTypeInfo": {
+   "description": "Metadata about the foreign data type definition such as the system in which the type is defined.",
+   "properties": {
+    "typeSystem": {
+     "description": "Required. Specifies the system which defines the foreign data type.",
+     "enum": [
+      "TYPE_SYSTEM_UNSPECIFIED",
+      "HIVE"
+     ],
+     "type": "string",
+     "x-google-enum-descriptions": [
+      "TypeSystem not specified.",
+      "Represents Hive data types."
+     ]
+    }
+   },
+   "type": "object"
+  },
+  "GeneratedColumn": {
+   "description": "Optional. Definition of how values are generated for the field. Only valid for top-level schema fields (not nested fields).",
+   "properties": {
+    "generatedExpressionInfo": {
+     "$ref": "#/$defs/GeneratedExpressionInfo",
+     "description": "Definition of the expression used to generate the field."
+    },
+    "generatedMode": {
+     "description": "Optional. Dictates when system generated values are used to populate the field.",
+     "enum": [
+      "GENERATED_MODE_UNSPECIFIED",
+      "GENERATED_ALWAYS",
+      "GENERATED_BY_DEFAULT"
+     ],
+     "type": "string",
+     "x-google-enum-descriptions": [
+      "Unspecified GeneratedMode will default to GENERATED_ALWAYS.",
+      "Field can only have system generated values. Users cannot manually insert values into the field.",
+      "Use system generated values only if the user does not explicitly provide a value."
+     ]
+    }
+   },
+   "type": "object"
+  },
+  "GeneratedExpressionInfo": {
+   "description": "Definition of the expression used to generate the field.",
+   "properties": {
+    "asynchronous": {
+     "description": "Optional. Whether the column generation is done asynchronously.",
+     "type": "boolean"
+    },
+    "generationExpression": {
+     "description": "Optional. The generation expression (e.g. AI.EMBED(...)) used to generate the field.",
+     "type": "string"
+    },
+    "stored": {
+     "description": "Optional. Whether the generated column is stored in the table.",
+     "type": "boolean"
+    }
+   },
+   "type": "object"
+  },
+  "PolicyTagList": {
+   "properties": {
+    "names": {
+     "description": "A list of policy tag resource names. For example, \"projects/1/locations/eu/taxonomies/2/policyTags/3\". At most 1 policy tag is currently allowed.",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "type": "object"
+  },
+  "TableFieldSchema": {
+   "description": "A field in TableSchema",
+   "properties": {
+    "collation": {
+     "description": "Optional. Field collation can be set only when the type of field is STRING. The following values are supported: * 'und:ci': undetermined locale, case insensitive. * '': empty string. Default to case-sensitive behavior.",
+     "type": "string"
+    },
+    "dataGovernanceTagsInfo": {
+     "$ref": "#/$defs/DataGovernanceTagsInfo",
+     "description": "Optional. Specifies the data governance tags on this field. This field works with other column-level security fields as follows: * **Precedence**: If a data governance tag is attached to a column, it takes precedence over the policy tag attached to the column. However, if a data policy is attached to a column, it takes precedence over the data governance tag. * **Patching behavior**: Describes how this field behaves during a `Table.patch` schema update: * **Unset**: If the `data_governance_tags_info` field is omitted from the update request, the existing tags on the column are preserved. * **Empty Field**: To clear data governance tags from a column, send the `data_governance_tags_info` field as an empty object. This removes all tags from the column. * **Updating tags**: To replace an existing tag, send the field with the new tag."
+    },
+    "dataPolicies": {
+     "description": "Optional. Data policies attached to this field, used for field-level access control.",
+     "items": {
+      "$ref": "#/$defs/DataPolicyOption"
+     },
+     "type": "array"
+    },
+    "dataPolicyList": {
+     "$ref": "#/$defs/DataPolicyList",
+     "description": "Optional. Specifies data policies attached to this field, used for field-level access control. When set, this will be the source of truth for data policy information."
+    },
+    "defaultValueExpression": {
+     "description": "Optional. A SQL expression to specify the [default value] (https://cloud.google.com/bigquery/docs/default-values) for this field.",
+     "type": "string"
+    },
+    "description": {
+     "description": "Optional. The field description. The maximum length is 1,024 characters.",
+     "type": "string"
+    },
+    "fields": {
+     "description": "Optional. Describes the nested schema fields if the type property is set to RECORD.",
+     "items": {
+      "$ref": "#/$defs/TableFieldSchema"
+     },
+     "type": "array"
+    },
+    "foreignTypeDefinition": {
+     "description": "Optional. Definition of the foreign data type. Only valid for top-level schema fields (not nested fields). If the type is FOREIGN, this field is required.",
+     "type": "string"
+    },
+    "generatedColumn": {
+     "$ref": "#/$defs/GeneratedColumn",
+     "description": "Optional. Definition of how values are generated for the field. Only valid for top-level schema fields (not nested fields)."
+    },
+    "maxLength": {
+     "description": "Optional. Maximum length of values of this field for STRINGS or BYTES. If max_length is not specified, no maximum length constraint is imposed on this field. If type = \"STRING\", then max_length represents the maximum UTF-8 length of strings in this field. If type = \"BYTES\", then max_length represents the maximum number of bytes in this field. It is invalid to set this field if type ≠ \"STRING\" and ≠ \"BYTES\".",
+     "format": "int64",
+     "type": "string"
+    },
+    "mode": {
+     "description": "Optional. The field mode. Possible values include NULLABLE, REQUIRED and REPEATED. The default value is NULLABLE.",
+     "type": "string"
+    },
+    "name": {
+     "description": "Required. The field name. The name must contain only letters (a-z, A-Z), numbers (0-9), or underscores (_), and must start with a letter or underscore. The maximum length is 300 characters.",
+     "type": "string"
+    },
+    "policyTags": {
+     "$ref": "#/$defs/PolicyTagList",
+     "description": "Optional. The policy tags attached to this field, used for field-level access control. If not set, defaults to empty policy_tags."
+    },
+    "precision": {
+     "description": "Optional. Precision (maximum number of total digits in base 10) and scale (maximum number of digits in the fractional part in base 10) constraints for values of this field for NUMERIC or BIGNUMERIC. It is invalid to set precision or scale if type ≠ \"NUMERIC\" and ≠ \"BIGNUMERIC\". If precision and scale are not specified, no value range constraint is imposed on this field insofar as values are permitted by the type. Values of this NUMERIC or BIGNUMERIC field must be in this range when: * Precision (P) and scale (S) are specified: [-10P-S + 10-S, 10P-S - 10-S] * Precision (P) is specified but not scale (and thus scale is interpreted to be equal to zero): [-10P + 1, 10P - 1]. Acceptable values for precision and scale if both are specified: * If type = \"NUMERIC\": 1 ≤ precision - scale ≤ 29 and 0 ≤ scale ≤ 9. * If type = \"BIGNUMERIC\": 1 ≤ precision - scale ≤ 38 and 0 ≤ scale ≤ 38. Acceptable values for precision if only precision is specified but not scale (and thus scale is interpreted to be equal to zero): * If type = \"NUMERIC\": 1 ≤ precision ≤ 29. * If type = \"BIGNUMERIC\": 1 ≤ precision ≤ 38. If scale is specified but not precision, then it is invalid.",
+     "format": "int64",
+     "type": "string"
+    },
+    "rangeElementType": {
+     "$ref": "#/$defs/FieldElementType",
+     "description": "Optional. The subtype of the RANGE, if the type of this field is RANGE. If the type is RANGE, this field is required. Values for the field element type can be the following: * DATE * DATETIME * TIMESTAMP"
+    },
+    "roundingMode": {
+     "description": "Optional. Specifies the rounding mode to be used when storing values of NUMERIC and BIGNUMERIC type.",
+     "enum": [
+      "ROUNDING_MODE_UNSPECIFIED",
+      "ROUND_HALF_AWAY_FROM_ZERO",
+      "ROUND_HALF_EVEN"
+     ],
+     "type": "string",
+     "x-google-enum-descriptions": [
+      "Unspecified will default to using ROUND_HALF_AWAY_FROM_ZERO.",
+      "ROUND_HALF_AWAY_FROM_ZERO rounds half values away from zero when applying precision and scale upon writing of NUMERIC and BIGNUMERIC values. For Scale: 0 1.1, 1.2, 1.3, 1.4 => 1 1.5, 1.6, 1.7, 1.8, 1.9 => 2",
+      "ROUND_HALF_EVEN rounds half values to the nearest even value when applying precision and scale upon writing of NUMERIC and BIGNUMERIC values. For Scale: 0 1.1, 1.2, 1.3, 1.4 => 1 1.5 => 2 1.6, 1.7, 1.8, 1.9 => 2 2.5 => 2"
+     ]
+    },
+    "scale": {
+     "description": "Optional. See documentation for precision.",
+     "format": "int64",
+     "type": "string"
+    },
+    "timestampPrecision": {
+     "default": "6",
+     "description": "Optional. Precision (maximum number of total digits in base 10) for seconds of TIMESTAMP type. Possible values include: * 6 (Default, for TIMESTAMP type with microsecond precision) * 12 (For TIMESTAMP type with picosecond precision)",
+     "format": "int64",
+     "type": "string"
+    },
+    "type": {
+     "description": "Required. The field data type. Possible values include: * STRING * BYTES * INTEGER (or INT64) * FLOAT (or FLOAT64) * BOOLEAN (or BOOL) * TIMESTAMP * DATE * TIME * DATETIME * GEOGRAPHY * NUMERIC * BIGNUMERIC * JSON * RECORD (or STRUCT) * RANGE Use of RECORD/STRUCT indicates that the field contains a nested schema.",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "TableSchema": {
+   "description": "Schema of a table",
+   "properties": {
+    "fields": {
+     "description": "Describes the fields in a table.",
+     "items": {
+      "$ref": "#/$defs/TableFieldSchema"
+     },
+     "type": "array"
+    },
+    "foreignTypeInfo": {
+     "$ref": "#/$defs/ForeignTypeInfo",
+     "description": "Optional. Specifies metadata of the foreign data type definition in field schema (TableFieldSchema.foreign_type_definition)."
+    }
+   },
+   "type": "object"
+  }
+ },
+ "description": "Response for a BigQuery SQL query.",
+ "properties": {
+  "errors": {
+   "description": "Output only. The first errors or warnings encountered during the running of the job. The final message includes the number of errors that caused the process to stop. Errors here do not necessarily mean that the job has completed or was unsuccessful. For more information about error messages, see [Error messages](https://cloud.google.com/bigquery/docs/error-messages).",
+   "items": {
+    "$ref": "#/$defs/ErrorProto"
+   },
+   "readOnly": true,
+   "type": "array"
+  },
+  "jobComplete": {
+   "description": "Whether the query has completed or not. If rows or totalRows are present, this will always be true. If this is false, totalRows will not be available.",
+   "type": "boolean"
+  },
+  "jobId": {
+   "description": "Output only. The ID of the BigQuery job created for this query, if any. Present when a query job is created (e.g. for long-running operations, DML, scripts). Use this ID with `get_query_results`, `cancel_job`, or `get_job`.",
+   "readOnly": true,
+   "type": "string"
+  },
+  "location": {
+   "description": "Output only. The geographic location of the BigQuery job created for this query, if any. Present when a query job is created (e.g. for long-running operations, DML, scripts). Use this location with `get_query_results`, `cancel_job`, or `get_job`.",
+   "readOnly": true,
+   "type": "string"
+  },
+  "numDmlAffectedRows": {
+   "description": "Output only. The number of rows affected by a DML statement.",
+   "format": "int64",
+   "readOnly": true,
+   "type": "string"
+  },
+  "pageToken": {
+   "description": "A token for the next page of results. Present only when more rows are available. Pass it to `get_query_results` with `jobId` and `location` to read the next page.",
+   "type": "string"
+  },
+  "queryId": {
+   "description": "Output only. The ID of the query.",
+   "readOnly": true,
+   "type": "string"
+  },
+  "rows": {
+   "description": "The rows of this page of results. If `pageToken` is present, more rows are available; see `pageToken`.",
+   "items": {
+    "additionalProperties": {
+     "description": "Properties of the object."
+    },
+    "type": "object"
+   },
+   "type": "array"
+  },
+  "schema": {
+   "$ref": "#/$defs/TableSchema",
+   "description": "The schema of the results. Present only when the query completes successfully."
+  },
+  "totalBytesBilled": {
+   "description": "Output only. The total number of bytes billed for the query. Only applies if the project is configured to use on-demand pricing.",
+   "format": "int64",
+   "readOnly": true,
+   "type": "string"
+  },
+  "totalBytesProcessed": {
+   "description": "Output only. The total number of bytes processed for this query.",
+   "format": "int64",
+   "readOnly": true,
+   "type": "string"
+  },
+  "totalRows": {
+   "description": "The total number of rows in the complete query result set, across all pages, so it can be more than the number of rows in `rows`. More rows are available only when `pageToken` is present.",
+   "format": "uint64",
+   "type": "string"
+  },
+  "totalSlotMs": {
+   "description": "Output only. Number of slot ms the user is actually billed for.",
+   "format": "int64",
+   "readOnly": true,
+   "type": "string"
+  }
+ },
+ "type": "object"
+}

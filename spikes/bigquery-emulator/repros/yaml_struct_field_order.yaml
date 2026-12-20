@@ -1,0 +1,134 @@
+# Seed data for the bigquery-emulator smoke test (format: server/testdata/data.yaml upstream).
+# BUG REPRO (v0.8.1): flow style keeps REPEATED mode, but each STRUCT value is stored with Go-map (random)
+# field order, so e.g. SELECT i.sku FROM shop.orders, UNNEST(items) i returns prices/qtys on some starts.
+# NOTE: columns are written in YAML *flow style* on purpose: in v0.8.1 a block-style
+# `mode:` line is silently ignored (REPEATED/REQUIRED lost). See seed_blockstyle_bug.yaml.
+# Two projects: "test" (main) and "other-proj" (cross-project checks).
+projects:
+- id: test
+  datasets:
+    - id: shop
+      tables:
+        - id: customers
+          columns:
+            - {name: customer_id, type: INTEGER, mode: REQUIRED}
+            - {name: name, type: STRING}
+            - {name: email, type: STRING}
+            - {name: country, type: STRING}
+            - {name: signup_date, type: DATE}
+            - {name: vip, type: BOOLEAN}
+            - {name: home, type: GEOGRAPHY}
+          data:
+            - {customer_id: 1, name: alice, email: alice@example.com, country: US, signup_date: "2026-01-05", vip: true, home: "POINT(-122.4194 37.7749)"}
+            - {customer_id: 2, name: bob, email: bob@example.org, country: BR, signup_date: "2026-02-11", vip: false, home: "POINT(-46.6333 -23.5505)"}
+            - {customer_id: 3, name: carol, email: carol@example.com, country: US, signup_date: "2026-03-20", vip: false, home: "POINT(-74.0060 40.7128)"}
+            - {customer_id: 4, name: dave, email: dave@example.net, country: DE, signup_date: "2026-03-21", vip: true, home: "POINT(13.4050 52.5200)"}
+            - {customer_id: 5, name: erin, email: erin@example.com, country: BR, signup_date: "2026-04-02", vip: false, home: "POINT(-43.1729 -22.9068)"}
+            - {customer_id: 6, name: frank, email: frank@example.org, country: JP, signup_date: "2026-05-30", vip: false, home: "POINT(139.6917 35.6895)"}
+        - id: orders
+          columns:
+            - {name: order_id, type: INTEGER, mode: REQUIRED}
+            - {name: customer_id, type: INTEGER}
+            - {name: amount, type: NUMERIC}
+            - {name: status, type: STRING}
+            - {name: created_at, type: TIMESTAMP}
+            - {name: items, type: RECORD, mode: REPEATED, fields: [{name: sku, type: STRING}, {name: qty, type: INTEGER}, {name: price, type: FLOAT}]}
+            - {name: attrs, type: JSON}
+          data:
+            - order_id: 1
+              customer_id: 1
+              amount: 120.50
+              status: paid
+              created_at: "2026-06-01T10:00:00"
+              items: [{sku: A1, qty: 1, price: 100.0}, {sku: B2, qty: 2, price: 10.25}]
+              attrs: '{"channel": "web", "coupon": null, "tags": ["new", "promo"]}'
+            - order_id: 2
+              customer_id: 1
+              amount: 35.00
+              status: refunded
+              created_at: "2026-06-03T12:30:00"
+              items: [{sku: C3, qty: 1, price: 35.0}]
+              attrs: '{"channel": "app", "coupon": "SUMMER", "tags": []}'
+            - order_id: 3
+              customer_id: 2
+              amount: 250.00
+              status: paid
+              created_at: "2026-06-02T08:15:00"
+              items: [{sku: A1, qty: 2, price: 100.0}, {sku: D4, qty: 1, price: 50.0}]
+              attrs: '{"channel": "web", "coupon": null, "tags": ["vip"]}'
+            - order_id: 4
+              customer_id: 3
+              amount: 15.75
+              status: paid
+              created_at: "2026-06-05T19:45:00"
+              items: [{sku: E5, qty: 3, price: 5.25}]
+              attrs: '{"channel": "store", "coupon": null, "tags": []}'
+            - order_id: 5
+              customer_id: 4
+              amount: 999.99
+              status: paid
+              created_at: "2026-06-06T23:59:59"
+              items: [{sku: Z9, qty: 1, price: 999.99}]
+              attrs: '{"channel": "web", "coupon": "BIG", "tags": ["vip", "promo"]}'
+            - order_id: 6
+              customer_id: 4
+              amount: 42.00
+              status: pending
+              created_at: "2026-06-07T07:00:00"
+              items: [{sku: B2, qty: 4, price: 10.5}]
+              attrs: '{"channel": "app", "coupon": null, "tags": []}'
+            - order_id: 7
+              customer_id: 5
+              amount: 80.00
+              status: paid
+              created_at: "2026-06-08T14:00:00"
+              items: [{sku: C3, qty: 2, price: 40.0}]
+              attrs: '{"channel": "web", "coupon": null, "tags": ["new"]}'
+            - order_id: 8
+              customer_id: 2
+              amount: 60.00
+              status: refunded
+              created_at: "2026-06-09T09:30:00"
+              items: [{sku: D4, qty: 1, price: 60.0}]
+              attrs: '{"channel": "store", "coupon": null, "tags": []}'
+        - id: events_20260101
+          columns:
+            - {name: event_id, type: INTEGER}
+            - {name: user_id, type: INTEGER}
+            - {name: event_type, type: STRING}
+            - {name: ts, type: TIMESTAMP}
+          data:
+            - {event_id: 1, user_id: 1, event_type: view, ts: "2026-01-01T01:00:00"}
+            - {event_id: 2, user_id: 2, event_type: click, ts: "2026-01-01T02:00:00"}
+        - id: events_20260102
+          columns:
+            - {name: event_id, type: INTEGER}
+            - {name: user_id, type: INTEGER}
+            - {name: event_type, type: STRING}
+            - {name: ts, type: TIMESTAMP}
+          data:
+            - {event_id: 3, user_id: 1, event_type: purchase, ts: "2026-01-02T03:00:00"}
+            - {event_id: 4, user_id: 3, event_type: view, ts: "2026-01-02T04:00:00"}
+            - {event_id: 5, user_id: 3, event_type: click, ts: "2026-01-02T05:00:00"}
+        - id: events_20260103
+          columns:
+            - {name: event_id, type: INTEGER}
+            - {name: user_id, type: INTEGER}
+            - {name: event_type, type: STRING}
+            - {name: ts, type: TIMESTAMP}
+          data:
+            - {event_id: 6, user_id: 4, event_type: view, ts: "2026-01-03T06:00:00"}
+- id: other-proj
+  datasets:
+    - id: ext
+      tables:
+        - id: fx_rates
+          columns:
+            - {name: currency, type: STRING}
+            - {name: country, type: STRING}
+            - {name: usd_rate, type: FLOAT}
+          data:
+            - {currency: USD, country: US, usd_rate: 1.0}
+            - {currency: BRL, country: BR, usd_rate: 0.18}
+            - {currency: EUR, country: DE, usd_rate: 1.08}
+            - {currency: JPY, country: JP, usd_rate: 0.0067}

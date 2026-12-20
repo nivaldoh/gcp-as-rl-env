@@ -1,0 +1,94 @@
+# Research: cloud platforms as RL environments, on local emulators
+
+*Investigated 2026-12-19; the EvalBench, Harbor, Terminal-Bench and env-rl deep dives, the study of agents on data-engineering (DE) tasks and the DE benchmark landscape on 2026-12-20. Facts are as of those dates; star counts, versions and statuses drift. Key claims were re-checked independently.*
+
+**Scope.** Multi-service GCP environments on local emulators. BigQuery, the first slice, is kept as a service deep dive ([bigquery.md](bigquery.md)). Other clouds (AWS, Azure, OCI, Alibaba) are not targets for now. They and adjacent benchmark families (SRE, IaC, security, tool use) are tracked as background.
+
+## Verdict: does an open-source GCP-as-an-RL-env exist?
+
+**No.** No dedicated, reusable open-source RL environment for GCP or BigQuery exists on shared, fidelity-tested emulators. The major RL registries (Prime Intellect Hub, Hugging Face Spaces, Harbor Hub, OpenEnv, NeMo Gym, SkyRL, …) hold no GCP environment on emulators: their GCP entries need a real project, run on per-task mocks (Skill2Env on Harbor Hub) or are GCP in name only. The closest work:
+- [vfs-bench](https://github.com/agentvfs/vfs-bench): 8 Toolathlon GCP tasks on goccy's BigQuery emulator. [DTAP](https://github.com/AI-secure/DecodingTrust-Agent-Platform): 3 red-team tasks on a seeded emulator with BigQuery MCP tools. [NovaMart Bench](https://github.com/susnato/novamart-bench): one data estate on bqemulator or real BigQuery, with a parity harness.
+- [Skill2Env](https://github.com/NVlabs/Skill2Env) (NVIDIA): 154 LLM-generated Harbor tasks from Google's Cloud and Firebase skills, each on its own LLM-written mock. The largest GCP task set, with unmeasured fidelity: the main positioning risk.
+- Everything else is eval-only on a real GCP project (Toolathlon, Spider 2.0-Lite and other BigQuery text-to-SQL sets, EvalBench, gcloud-harbor-task-skill), on simple shared mocks (LOCA-bench, infrafactory), Kubernetes-level on GKE, or GCP in name only.
+
+The only published RL on a real cloud's operations is Alibaba's [AliyunConsoleAgent](https://arxiv.org/abs/2606.09447): GRPO on the real Alibaba Cloud console, rewarded from audit logs. Google's published BigQuery-agent RL recipe (Gemma 4) trains on SQLite stand-ins.
+
+AWS has no mature RL environment either: [aws-bench](https://github.com/aws-bench/aws-bench), Amazon's benchmark, is eval-only on real accounts, and [aws-rl-env](https://github.com/UdayKiranPadhy/aws-rl-env) is hobby scale with no license.
+
+Details are in [prior-art.md](prior-art.md). What we plan to build from this, and in what order: [plan](../plan.md).
+
+## Recommended stack
+
+| Layer | Choice | Why / where |
+|---|---|---|
+| Backends | [floci-gcp](https://github.com/floci-io/floci-gcp) for multi-service tasks, goccy for BigQuery SQL, Google's emulators for single-service tasks and as fidelity references | Compared in [emulators.md](emulators.md). floci-gcp is not yet tested hands-on (open question 1) |
+| Episode reset | Fresh emulator state per episode: a reset endpoint or restart (floci-gcp, Google's emulators), or a golden-file copy (goccy, ~0.13 s) | Long-lived goccy processes leaked memory and slowed down, and leftover state adds reward noise; only goccy's reset is measured so far. On a Substrate cluster, env-rl's golden snapshots and forks do the same at fleet scale. → [checklist item 16](design-checklist.md#determinism-isolation-and-throughput), [emulators.md](emulators.md#backend-specifics-for-rl-use), [env-rl](runtime-and-isolation.md#env-rl-on-agent-substrate) |
+| Fidelity | Admit only tasks whose operations pass our differential parity suite against real GCP, modeled on the AWS Emulator's fidelity tests. A fidelity proxy remaps errors and fences unsupported features | → [checklist items 11–12](design-checklist.md#fidelity-sim-to-real), [emulators.md](emulators.md#backend-specifics-for-rl-use), [BigQuery proxy](bigquery.md#fidelity-proxy) |
+| Isolation | The agent sees only the tools; emulators, state files and graders sit outside its sandbox. Every client is wired fail-closed, with an egress test | Several clients silently fall back to the real cloud. → [runtime-and-isolation.md](runtime-and-isolation.md) |
+| Agent tools | Mirror Google's official tools: `gcloud`, `bq` and client libraries pointed at the emulator, and Google's MCP tool schemas re-implemented locally over it. The interface itself is a task variable | Google's hosted MCP servers always call real Google Cloud, and the interface alone moves success. → [agent-interface.md](agent-interface.md#action-spaces-for-the-whole-api) |
+| Env interface | A framework-agnostic core (one adapter per emulator backend), exposed two ways: an OpenEnv `MCPEnvironment` server for RL training (pooled emulators) and a Harbor task export for eval (with a single-container variant). Plus a thin adapter for Prime Intellect's `verifiers` library | Reaches TRL, SkyRL, NeMo Gym, rLLM, prime-rl, Harbor and the managed venues (GKE, Gemini platform, Foundry). → [env-frameworks.md](env-frameworks.md), [export layout](harbor.md#export-layout-and-state-hand-off) |
+| Tasks | GCP operations tasks (build, wire, repair, clean up, deploy, IaC, security response, Firebase rules), with data/SQL (BigQuery) as one family. Port the Toolathlon/vfs-bench GCP tasks first, adapt aws-bench and harbor-cloudops designs, seed from `google/skills`, GCP Terraform corpora, privilege-escalation labs and misconfiguration rule catalogs, then synthesize more by breaking working setups | Adjacent SRE, IaC and security benchmarks have almost no GCP tasks. → [tasks-and-rewards.md](tasks-and-rewards.md), [port order](tasks-and-rewards.md#port-order-bigquery-data-tasks), [adjacent-benchmarks.md](adjacent-benchmarks.md) |
+| Rewards | Terminal, correctness-gated graders outside the sandbox that check end state through the emulator's APIs, plus pipeline probes, collateral checks and audit-log rules over the proxy's journal. Terraform gets a lifecycle ladder; permission tasks run only where IAM is enforced faithfully (our proxy or the backend) | → [tasks-and-rewards.md](tasks-and-rewards.md#reward-recipes), [design-checklist.md](design-checklist.md) |
+| Task QA | Admit each task only after oracle = 1, no-op = 0, frontier runs for difficulty, a cheat trial with an open-weights red-team model and LLM triage of failures (underspecified vs hard). Version tasks under Harbor's semver rule (`harbor run --diff`, used by Terminal-Bench) and store emulator snapshots, so grader fixes regrade old trials without rerunning the agent | Admission follows Terminal-Bench's process. Its failures are the warning: shared-container grading was defeated on all 89 TB2 tasks, and audits found defects in 45% of TB 4.0 tasks after review. Most near-zero scores on its DE tasks come from unstated semantics, not difficulty. → [terminal-bench.md](terminal-bench.md#lessons-for-gcp-tasks), [harbor.md](harbor.md#verdict-for-our-export), [DE study](de-agent-performance.md), [checklist item 21](design-checklist.md#difficulty-data-and-splits) |
+| Ground truth | Differential runs on a cost-capped real GCP project; a production-mode eval track | → [runtime-and-isolation.md](runtime-and-isolation.md#real-cloud-track) |
+
+## Index
+
+### Landscape
+
+| Note | Contents |
+|---|---|
+| [prior-art.md](prior-art.md) | Closest GCP work, Google's own pieces, other clouds; registries checked; positioning; research lines and patterns to copy |
+| [adjacent-benchmarks.md](adjacent-benchmarks.md) | SRE/Kubernetes, IaC, cloud-security and tool-use benchmarks: designs, graders, costs, lessons for GCP tasks |
+| [de-benchmarks.md](de-benchmarks.md) | DE benchmarks 2017–2026: what was benchmarked and how, GCP coverage by service, patterns, lessons, unbenchmarked work |
+| [de-benchmarks-catalog.md](de-benchmarks-catalog.md) | Notable DE benchmarks by family: scope, grading, results, defects |
+
+### Building the environment
+
+| Note | Contents |
+|---|---|
+| [emulators.md](emulators.md) | GCP backends compared (floci-gcp, Google's emulators, the Firebase suite, goccy); specialists, other clouds, mocks; new-emulator checklist; backend specifics for RL use |
+| [bigquery.md](bigquery.md) | BigQuery: emulator options, hands-on results for goccy v0.8.1, operating model, fidelity proxy, sim-to-real strategy |
+| [runtime-and-isolation.md](runtime-and-isolation.md) | Episode topology, where training and eval run (managed venues, env-rl), fail-closed client wiring, real-GCP safety controls |
+| [agent-interface.md](agent-interface.md) | Official tool surfaces per cloud, action spaces for the whole API, the BigQuery MCP server in detail, facade duties, docs to mirror |
+| [env-frameworks.md](env-frameworks.md) | OpenEnv, Harbor, verifiers, NeMo Gym, SkyRL and TRL compared; reference envs to copy; OpenEnv skeleton |
+| [tasks-and-rewards.md](tasks-and-rewards.md) | Task sources and taxonomies (cloud operations, data/SQL), BigQuery port order, reward recipes, synthetic task pipeline, licensing |
+| [design-checklist.md](design-checklist.md) | 25 RL-environment best practices applied to GCP emulators, with sources; must-read shortlist |
+
+### Deep dives
+
+| Note | Contents |
+|---|---|
+| [harbor.md](harbor.md) | Harbor: trial lifecycle, task spec, verifier and reward contract, network policy, anti-hacking toolkit, RL paths; our export rules, layout and state hand-off |
+| [terminal-bench.md](terminal-bench.md) | Terminal-Bench: lineage, task design, admission, reward-hacking incidents, leaderboard statistics and cost, Terminus-2; lessons for GCP tasks |
+| [evalbench.md](evalbench.md) | Google's EvalBench: architecture, agentic scenarios and isolation, scorers and trial statistics, NL2SQL database handling, reusable data and tools |
+| [de-agent-performance.md](de-agent-performance.md) | Agents on Terminal-Bench's 28 DE tasks: scores, why agents fail and labs split, audits; Harbor-registry DE datasets (data-eng-bench, Spider 2.0-DBT, BIRD); EvalBench DE suites; lessons |
+
+### Data and code
+
+| Path | Contents |
+|---|---|
+| [reference/](reference/) | BigQuery MCP server tool schemas (`tools/list`, query output schema); [de-benchmarks.csv](reference/de-benchmarks.csv), all 528 checked DE benchmark entries |
+| [../../spikes/bigquery-emulator/](../../spikes/bigquery-emulator/) | Probe and reset-benchmark scripts behind the goccy results |
+| [../../spikes/tb-hub-scores/](../../spikes/tb-hub-scores/) | Pulls per-task leaderboard scores and trial archives from the public Harbor Hub |
+
+## Open questions to settle early
+
+1. **floci-gcp hands-on spike:**
+   - One pipeline task end to end (Cloud Storage → Pub/Sub → push to an HTTP handler): build it, trigger it, reset, grade.
+   - Measure startup time, memory, reset cost and error shapes, and compare its Pub/Sub and Firestore behavior with Google's emulators.
+   - Blocked on this machine for now: floci-gcp ships only as a Docker image, Docker Desktop's WSL integration is off, and the apt-installed gcloud has no emulator packages.
+2. **GCP fidelity suite:** floci-gcp has no measured fidelity. Start offline by replaying Config Connector's (KCC) golden HTTP logs (mostly recorded from real GCP) against it. Then build a differential suite against a cost-capped real GCP project, in the AWS Emulator's style ([design](emulators.md#other-clouds-background)).
+3. **Throughput:**
+   - Measure instances per node, warm-pool size and reset latency under real rollout concurrency.
+   - TRL opens `generation_batch_size` sessions at once.
+   - Compare our in-process pool with env-rl's fork and golden-snapshot restore (needs a Substrate cluster; Kind needs Docker).
+4. **Grader state hand-off:** the planned snapshot hand-off to a separate verifier ([harbor.md](harbor.md#export-layout-and-state-hand-off)) is untested. Validate it on at least one Docker-in-Docker (DinD) provider, and on local Docker under `no-network`, where multi-service compose currently breaks ([harbor#3992](https://github.com/harbor-framework/harbor/issues/3992)).
+5. **IAM scope:** floci-gcp enforces IAM for a subset of services in an opt-in mode; Google's emulators and goccy have none. floci-gcp also skips the `actAs` check, which 15 of the 18 GCP privilege-escalation labs in Datadog's [Pathfinding Labs](tasks-and-rewards.md#sources) need. Decide which permission tasks v1 hosts, and what the proxy must evaluate (`actAs` first).
+6. **BigQuery engine lineage:**
+   - Run the probe against the [Flip-to fork](https://github.com/Flip-to/bigquery-emulator/tree/flipto/main), CloudBurrow's patched build and zigquery.
+   - Decide: pinned upstream goccy, one of those alternatives, or our own fork. Our own fork would at least carry the frozen-clock and UTC-default-zone patches.
+7. **Skill2Env baseline:** run its 154 Google Cloud and Firebase tasks against our emulators. Which survive, and where do its per-task mocks disagree with them?
+8. **Sim-to-real budget and data licensing:**
+   - A cost-capped real GCP project for parity tests ([caps](runtime-and-isolation.md#real-cloud-track)). DML parity needs billing: BigQuery's sandbox tier has no DML.
+   - Confirm terms for any public datasets we redistribute; prefer regenerated theLook data.

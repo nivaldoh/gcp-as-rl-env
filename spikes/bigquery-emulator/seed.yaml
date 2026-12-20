@@ -1,0 +1,70 @@
+# Seed data for the bigquery-emulator smoke test (format: server/testdata/data.yaml upstream).
+# NOTE: shop.orders (REPEATED RECORD + JSON) is NOT seeded here: YAML-seeded STRUCT values get a random
+# field order per start and then decode wrongly (see seed_struct_order_bug.yaml); probe.py seeds it via insertAll.
+# NOTE: columns are written in YAML *flow style* with an UNQUOTED mode on purpose. In v0.8.1
+# Mode.UnmarshalYAML compares the raw scalar bytes, so `mode: "REPEATED"` (quoted, incl. JSON-style seeds)
+# and block-style `mode:` lines (unless on the very last line of the file) are silently dropped and the column
+# becomes NULLABLE. See seed_blockstyle_bug.yaml and mode_quoting_bug.yaml.
+# Two projects: "test" (main) and "other-proj" (cross-project checks).
+projects:
+- id: test
+  datasets:
+    - id: shop
+      tables:
+        - id: customers
+          columns:
+            - {name: customer_id, type: INTEGER, mode: REQUIRED}
+            - {name: name, type: STRING}
+            - {name: email, type: STRING}
+            - {name: country, type: STRING}
+            - {name: signup_date, type: DATE}
+            - {name: vip, type: BOOLEAN}
+            - {name: home, type: GEOGRAPHY}
+          data:
+            - {customer_id: 1, name: alice, email: alice@example.com, country: US, signup_date: "2026-01-05", vip: true, home: "POINT(-122.4194 37.7749)"}
+            - {customer_id: 2, name: bob, email: bob@example.org, country: BR, signup_date: "2026-02-11", vip: false, home: "POINT(-46.6333 -23.5505)"}
+            - {customer_id: 3, name: carol, email: carol@example.com, country: US, signup_date: "2026-03-20", vip: false, home: "POINT(-74.0060 40.7128)"}
+            - {customer_id: 4, name: dave, email: dave@example.net, country: DE, signup_date: "2026-03-21", vip: true, home: "POINT(13.4050 52.5200)"}
+            - {customer_id: 5, name: erin, email: erin@example.com, country: BR, signup_date: "2026-04-02", vip: false, home: "POINT(-43.1729 -22.9068)"}
+            - {customer_id: 6, name: frank, email: frank@example.org, country: JP, signup_date: "2026-05-30", vip: false, home: "POINT(139.6917 35.6895)"}
+        - id: events_20260101
+          columns:
+            - {name: event_id, type: INTEGER}
+            - {name: user_id, type: INTEGER}
+            - {name: event_type, type: STRING}
+            - {name: ts, type: TIMESTAMP}
+          data:
+            - {event_id: 1, user_id: 1, event_type: view, ts: "2026-01-01T01:00:00"}
+            - {event_id: 2, user_id: 2, event_type: click, ts: "2026-01-01T02:00:00"}
+        - id: events_20260102
+          columns:
+            - {name: event_id, type: INTEGER}
+            - {name: user_id, type: INTEGER}
+            - {name: event_type, type: STRING}
+            - {name: ts, type: TIMESTAMP}
+          data:
+            - {event_id: 3, user_id: 1, event_type: purchase, ts: "2026-01-02T03:00:00"}
+            - {event_id: 4, user_id: 3, event_type: view, ts: "2026-01-02T04:00:00"}
+            - {event_id: 5, user_id: 3, event_type: click, ts: "2026-01-02T05:00:00"}
+        - id: events_20260103
+          columns:
+            - {name: event_id, type: INTEGER}
+            - {name: user_id, type: INTEGER}
+            - {name: event_type, type: STRING}
+            - {name: ts, type: TIMESTAMP}
+          data:
+            - {event_id: 6, user_id: 4, event_type: view, ts: "2026-01-03T06:00:00"}
+- id: other-proj
+  datasets:
+    - id: ext
+      tables:
+        - id: fx_rates
+          columns:
+            - {name: currency, type: STRING}
+            - {name: country, type: STRING}
+            - {name: usd_rate, type: FLOAT}
+          data:
+            - {currency: USD, country: US, usd_rate: 1.0}
+            - {currency: BRL, country: BR, usd_rate: 0.18}
+            - {currency: EUR, country: DE, usd_rate: 1.08}
+            - {currency: JPY, country: JP, usd_rate: 0.0067}

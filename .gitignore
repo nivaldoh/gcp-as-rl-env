@@ -1,0 +1,10 @@
+# spike artifacts
+spikes/*/bin/
+spikes/*/.work/
+spikes/*/.venv/
+*.db
+__pycache__/
+dev
+# local Claude Code state
+.claude/scheduled_tasks.lock
+.claude/settings.local.json

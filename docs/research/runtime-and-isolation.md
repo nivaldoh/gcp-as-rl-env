@@ -1,0 +1,128 @@
+# Runtime, isolation and client wiring
+
+This note covers how an episode is laid out, how every client is kept offline (fail-closed), and how to run safely against a real cloud. These are the places where a misconfiguration silently costs money, leaks data or corrupts rewards.
+
+## Episode topology
+
+```
+agent sandbox ──(tools: MCP / CLI / SDK)──▶ fidelity proxy ──▶ emulator(s) ◀── grader (after the episode)
+     │ no egress, no route to the emulator      │ journals every call   │ fresh state per episode
+     └── fake credentials / metadata server     └── IAM + cost model    └── e.g. goccy (golden.db copy, TZ=UTC) ──▶ fake-gcs-server
+```
+
+- **The agent reaches only the tool surface.** It has no route to:
+  - the emulator itself (goccy has no auth, and floci-gcp ignores credentials by default);
+  - its state files or snapshots, gold answers or grader code;
+  - any reset endpoint.
+- **The grader runs after the episode, in its own sandbox,** on frozen state: a copy of the emulator's state file, or an API dump for in-memory backends ([hand-off details](harbor.md#export-layout-and-state-hand-off)).
+- **Fresh emulator state per episode,** never shared between concurrent episodes ([what counts as fresh](emulators.md#backend-specifics-for-rl-use)).
+
+## Where it runs
+
+| Track | Shape | Why |
+|---|---|---|
+| **RL training** | A long-lived env server per worker (OpenEnv `MCPEnvironment`) that **pools emulator instances** and resets them between episodes (goccy: ~0.13 s, measured) | Per-trial containers are too slow: cloud sandboxes run Harbor compose stacks through Docker-in-Docker (on Modal, Harbor allows `dockerd` ~60 s nominal, ~6 min worst case, to start) |
+| **Evaluation** | Harbor task per trial; the emulators as compose sidecars; separate verifier sandbox | Standard, portable, matches Harbor-based leaderboards and Google's managed Harbor eval |
+
+What matters here:
+- **Compose support and network caveats differ by provider** ([harbor.md](harbor.md#network-policy-and-providers)). Local Docker under a restricted network breaks multi-service compose; test our compose variant under `no-network` on every target provider.
+- **Docker inside the sandbox:** goccy runs as a plain Linux process. floci-gcp ships as a Docker image, and its container-backed services (Cloud Run, Cloud SQL, Kafka, GKE, its BigQuery engine) need a Docker socket, which means DinD or a privileged sidecar.
+- **Still unmeasured:** emulator density at 100+ instances per node, and gVisor/Firecracker overhead.
+
+**Managed venues** (checked 2026-12-19). None supplies cloud environments; the first four consume Harbor or OpenEnv tasks.
+
+| Venue | What it offers | Constraint for us |
+|---|---|---|
+| [GKE Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) (Apache-2.0) | gVisor sandboxes with warm pools on GKE; clients for Harbor, Gymnasium, NeMo Gym and OpenHands. Google's [RL post](https://cloud.google.com/blog/products/containers-kubernetes/accelerate-agentic-rl-with-gke-agent-sandbox) cut time to first command from 44–85 s to 1.1–8.8 s | Its Harbor backend runs one container per trial and **rejects Compose tasks**: emulators must live in the task image |
+| [gke-labs/env-rl](https://github.com/gke-labs/env-rl) (alpha, on [Agent Substrate](https://github.com/agent-substrate/substrate)) | gVisor environments with memory-and-disk checkpoints, golden snapshots, forks and warm pools; Harbor, NeMo Gym, OpenHands, E2B and uni-agent providers; verl and TRL GRPO examples | Same one-container limit. The closest match to our reset model ([below](#env-rl-on-agent-substrate)) |
+| [Harbor eval on the Gemini platform](https://developers.googleblog.com/evaluating-sandbox-agents-with-harbor-on-gemini-platform/) (Preview since 2026-12-16) | One gVisor VM per agent-and-model configuration, up to 10 tasks in parallel | Eval only; Compose service-name DNS "can fail under gVisor"; `network_mode` does **not** restrict egress in the Preview; Google's own agent harness only, for now |
+| [Microsoft Foundry RL Environments](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/rl-infrastructure-in-foundry-own-your-intelligence/4580110) (private preview) | Managed RL over OpenEnv, Harbor or JSONL tasksets; graders in a separate pre-warmed sandbox pool | Azure-hosted |
+| AWS [Nova Forge](https://aws.amazon.com/blogs/machine-learning/custom-reward-functions-for-multi-turn-reinforcement-learning-with-amazon-nova-forge/) "bring your own orchestration", SageMaker multi-turn RL | The customer hosts the environment and returns a reward per rollout | Nova Forge needs a subscription |
+
+### env-rl on Agent Substrate
+
+*Read at `main` `65f6bc1` (2026-12-19); latest release v0.3.0 (2026-12-17).* env-rl is an API (`ate-env-api`: gRPC, MCP and an HTTP port proxy) with Python and Go fleet SDKs over Substrate's gVisor actors. Callers never touch Kubernetes.
+
+| Primitive | What it does | Use for us |
+|---|---|---|
+| `SuspendEnvironment` | Checkpoints **memory and filesystem** to `gs://`, or to the node first with the upload in the background. The next call wakes the environment | Running emulator processes (goccy, floci-gcp) survive parking between RL steps, in-memory state included |
+| Golden snapshot | Baked once per template after its first boot. Later environments restore from it instead of booting | `--sidecar-readyz` holds the wake probe until a sidecar is healthy, so an emulator started as a sidecar should already be up in the snapshot (untested) |
+| `ForkEnvironment` | Makes 1–64 copies of a live environment, each resuming from its current state; all or nothing | Seed a task once, then fork one copy per GRPO sample, or branch from a mid-episode state |
+| Runtime layers and sidecars | `--layer` mounts an image read-only; `--sidecar` starts and restarts a daemon in the same actor | Ship the emulator and proxy as one layer; task images stay unmodified |
+| Egress policy | Set per environment; denies everything by default. Rules allow `http`, intercepted `https` or `tls_passthrough` to named hosts and ports. `CheckEnvironmentEgress` verifies a policy through DNS | Our no-egress rule, enforced and checkable |
+| Port proxy, MCP | Reaches any port inside an environment from outside. Built-in MCP tools: `read_file`, `write_file`, `shell` | The grader can read emulator state from outside the actor |
+
+Gaps:
+- **The agent shares the actor with the emulator.** Its shell sees the same network namespace and filesystem, so it can call `127.0.0.1:<emulator port>` or read state files and bypass the proxy. Two ways to keep [the topology rule](#episode-topology), both untested:
+  - run the agent loop outside the actor, with tools only;
+  - give the agent a separate Unix user and file permissions, and make the emulator accept only the proxy.
+- **Needs a Substrate cluster.** That means GKE, or Kind for development (Kind needs Docker, which is off on this machine for now; see [open questions](README.md#open-questions-to-settle-early) 1 and 3). Snapshots go to object storage.
+- **No documented Docker inside an actor.** floci-gcp's container-backed services (Cloud Run, Cloud SQL, Kafka, GKE, its BigQuery engine) can't run there; goccy and the other plain-process emulators can.
+- **Harbor provider limits:**
+  - one container per trial;
+  - digest-pinned images only;
+  - `allow-all` egress covers ports 80 and 443 only;
+  - on Harbor 0.26 to 0.30, lost sandboxes are graded unless the job sets an error policy ([checklist item 17](design-checklist.md#determinism-isolation-and-throughput)).
+- **Alpha.** The API rejects unknown fields, so build the client and server from one commit. Golden snapshots keep the guest build they baked, so register templates again after an upgrade.
+- **Speed and scale (their numbers):**
+  - Terminal-Bench `hello-world` on the Harbor provider: trial p50 6.4 s, environment setup p50 2.2–2.6 s. Our in-process goccy restore takes ~0.13 s; fork cost is unmeasured.
+  - A [1M-concurrent-sandbox run](https://github.com/gke-labs/env-rl/blob/main/benchmarking/swebench/REPRODUCING_1M.md) on one GKE cluster (~12k vCPUs) used the `gke-labs/substrate-rl` fork.
+
+## Client wiring (offline, fail-closed)
+
+Several clients **silently fall back to real Google** when an override isn't applied. Use exactly one recipe per client, pin client versions, and enforce it with an egress test.
+
+### GCP
+
+| Client | Recipe | Trap |
+|---|---|---|
+| Client libraries → Google's emulators or floci-gcp | `PUBSUB_`, `FIRESTORE_`, `DATASTORE_`, `SPANNER_`, `BIGTABLE_EMULATOR_HOST` for Google's; floci-gcp serves the first three plus `STORAGE_EMULATOR_HOST` and `SECRET_MANAGER_EMULATOR_HOST` on port 4588. Libraries skip credentials when these are set ([floci-gcp table](https://github.com/floci-io/floci-gcp#migrating-from-gcloud-emulators)) | Only libraries that read a variable honor it. Every other service needs an explicit endpoint and anonymous credentials, or it reaches real Google with the host's Application Default Credentials (ADC). The Pub/Sub clients for Java, C# and Rust ignore `PUBSUB_EMULATOR_HOST`: Java needs an explicit channel and `NoCredentialsProvider`, C# `EmulatorDetection = EmulatorOrProduction`. |
+| `gcloud` | `CLOUDSDK_AUTH_ACCESS_TOKEN` (any non-empty value) plus `CLOUDSDK_API_ENDPOINT_OVERRIDES_<SERVICE>` per API; the Storage override includes `/storage/v1/` ([floci-gcp's gcloud tests](https://github.com/floci-io/floci-gcp/tree/main/compatibility-tests/sdk-test-gcloud)) | gcloud ignores `*_EMULATOR_HOST`. Any API without an override goes to real Google. |
+| ADC-based tools: ADK, MCP Toolbox (default mode), dbt | Provide a **fake ADC**: a service-account JSON whose `token_uri` points at a local token stub (vfs-bench `token_stub.py`), or a fake metadata server (`GCE_METADATA_HOST`; [CloudBurrow credentials doc](https://github.com/cloudburrow/cloudburrow/blob/main/docs/credentials.md), [gce_metadata_server](https://github.com/salrashid123/gce_metadata_server)). Its tokens can encode the episode's principal for the IAM layer. | Without a fixture, libraries find the host's real ADC and refresh real tokens. See google-auth's [environment variables](https://github.com/googleapis/google-cloud-python/blob/main/packages/google-auth/google/auth/environment_vars.py). |
+
+### BigQuery (goccy)
+
+| Client | Recipe | Trap |
+|---|---|---|
+| Python `google-cloud-bigquery` | `Client(project=P, credentials=AnonymousCredentials(), client_options=ClientOptions(api_endpoint=URL))`, or `BIGQUERY_EMULATOR_HOST=URL` *plus* explicit anonymous credentials | The env var sets only the endpoint: credentials still come from ADC. Pass `job_retry=None` until the proxy remaps errors. Storage API falls back to REST. |
+| `bq` CLI | `bq --api=http://HOST:PORT --project_id=P --oauth_access_token=placeholder …` (measured with bq 2.1.38 by [CloudBurrow](https://github.com/cloudburrow/cloudburrow/blob/main/test/compat/bq_test.go)) | `CLOUDSDK_API_ENDPOINT_OVERRIDES_BIGQUERY` is honored **only with `--nouse_google_auth`**. Without that flag, bq calls `bigquery.googleapis.com:443`. The wrapper also refuses to run without some access token. |
+| MCP Toolbox | `apiEndpoint` plus `useClientOAuth: true`, which skips ADC and takes the token from each call's header ([source](https://github.com/googleapis/mcp-toolbox/blob/main/internal/sources/bigquery/bigquery.go)) | `writeMode: protected` (session-based) cannot be combined with `useClientOAuth`. |
+| dbt-bigquery | `api_endpoint` profile field ([credentials.py](https://github.com/dbt-labs/dbt-adapters/blob/main/dbt-bigquery/src/dbt/adapters/bigquery/credentials.py)) + fake ADC keyfile | Needs `statementType` recomputed by the proxy (goccy hard-codes `SELECT`). Untested end to end. |
+| Go / Java clients | Go: `option.WithEndpoint` + `option.WithoutAuthentication`. Java: `setHost` + `NoCredentials` | — |
+| goccy → GCS | `STORAGE_EMULATOR_HOST=http://gcs:4443` pointing at fake-gcs-server, started with `-external-url`/`-public-host` | Unset means **real GCS** (anonymous, or `GOOGLE_APPLICATION_CREDENTIALS`). Uploads follow `Location` headers, so host port = container port, or rewrite them in the proxy. |
+
+### AWS (background)
+
+| Client | Recipe | Trap |
+|---|---|---|
+| AWS CLI and SDKs → AWS Emulator | `AWS_ENDPOINT_URL=https://127.0.0.1:9297`, with `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CONFIG_FILE` and `AWS_CA_BUNDLE` pointing at the files it writes to `~/.aws/emulator/<port>/`; also `AWS_EC2_METADATA_DISABLED=true` and `AWS_DISABLE_HOST_PREFIX_INJECTION=true` ([guide](https://docs.aws.amazon.com/emulator/latest/userguide/point-sdk-to-emulator.html)) | On a cloud VM, an SDK without `AWS_EC2_METADATA_DISABLED` can pick up the VM's real credentials. The emulator's keys are valid only for that run, so a request that misses the endpoint is rejected by AWS. It sends anonymous telemetry by default: turn that off. |
+| AWS CLI and SDKs → LocalStack, floci, MiniStack | `AWS_ENDPOINT_URL=http://HOST:4566` with dummy credentials | The same metadata trap. Dummy credentials make a missed override fail at AWS instead of acting on a real account. |
+| Local AWS API MCP Server | Runs AWS CLI commands, so the same variables should apply | Untested |
+
+**Egress test (CI):** run each client recipe in a sandbox whose network denies everything except the proxy, and assert that no DNS lookup or TCP connection to `*.googleapis.com` happens (or `*.amazonaws.com`, if AWS backends are added). CloudBurrow's bq test is a template.
+
+## Real-cloud track
+
+This covers production-mode evals and differential tests.
+
+### GCP
+
+- **Isolation comes from IAM, not downscoping.** [Credential Access Boundaries](https://docs.cloud.google.com/iam/docs/downscoping-short-lived-credentials) work **only for Cloud Storage**. They cannot narrow BigQuery access, so a downscoped token gets the runner account's BigQuery grants. Use **disposable per-trial projects or principals** with narrow roles:
+  - `bigquery.jobUser` plus dataset-level `dataViewer`/`dataEditor`;
+  - `mcp.toolUser` for the remote MCP server.
+- **Cost caps:**
+  - per-job `maximumBytesBilled`;
+  - [custom quotas](https://docs.cloud.google.com/bigquery/docs/custom-quotas) (`QueryUsagePerDay`, `QueryUsagePerUserPerDay`). These are approximate, apply to on-demand pricing only, fail with `403 quotaExceeded`, and reset at midnight Pacific.
+  - **Budgets are alerts, not caps**: notifications lag, and [disabling billing](https://docs.cloud.google.com/billing/docs/how-to/disable-billing-with-notifications) may delete resources.
+- **Sandbox tier:** no DML or streaming, so DML parity tests need a billed project.
+- **Reference design:** [gcloud-harbor-task-skill architecture](https://github.com/vladkol/gcloud-harbor-task-skill/blob/main/skills/create-google-cloud-task/references/architecture.md):
+  - a metadata-server sidecar hands out stage-specific tokens;
+  - provision / agent / verify / cleanup stages;
+  - a credential-injecting proxy for remote MCP servers.
+  - Note that its BigQuery "downscoping" is subject to the Credential Access Boundary limit above.
+  - Its author's [gcloud-hosted-harbor](https://github.com/vladkol/gcloud-hosted-harbor) (Harbor on Cloud Run) blocks task containers from the real metadata server with iptables: do the same on any GCP-hosted runner.
+- **Not researched yet:** VPC Service Controls and org-policy constraints (they need an organization).
+
+### AWS (background)
+
+Not researched yet. Read aws-bench's setup first: disposable real accounts in an AWS Organization, created with CDK and reset by snapshot and drift checks ([prior-art.md](prior-art.md)).

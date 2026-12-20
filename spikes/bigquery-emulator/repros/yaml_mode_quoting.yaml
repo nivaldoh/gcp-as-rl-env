@@ -1,0 +1,42 @@
+# Repro (v0.8.1): which `mode:` spellings survive. Observed via tables.get: flow_unquoted=REPEATED, json_unquoted_mode=REPEATED,
+# flow_dquoted/json_style/block_* = NULLABLE (dropped), except block_mode_last_two_cols.b (last line of file) = REQUIRED.
+projects:
+  - id: test
+    datasets:
+      - id: m
+        tables:
+          - id: flow_unquoted
+            columns:
+              - {name: a, type: STRING, mode: REPEATED}
+          - id: flow_dquoted
+            columns:
+              - {name: a, type: STRING, mode: "REPEATED"}
+          - id: json_style
+            columns:
+              - {"name": "a", "type": "STRING", "mode": "REPEATED"}
+          - id: json_unquoted_mode
+            columns:
+              - {"name": "a", "type": "STRING", "mode": REPEATED}
+          - id: block_mode_last
+            columns:
+              - name: a
+                type: STRING
+                mode: REPEATED
+          - id: block_mode_first
+            columns:
+              - mode: REPEATED
+                name: a
+                type: STRING
+          - id: block_mode_middle
+            columns:
+              - name: a
+                mode: REPEATED
+                type: STRING
+          - id: block_mode_last_two_cols
+            columns:
+              - name: a
+                type: STRING
+                mode: REPEATED
+              - name: b
+                type: INTEGER
+                mode: REQUIRED
