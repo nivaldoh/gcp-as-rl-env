@@ -11,7 +11,7 @@ agent sandbox ──(tools: MCP / CLI / SDK)──▶ fidelity proxy ──▶ e
 ```
 
 - **The agent reaches only the tool surface.** It has no route to:
-  - the emulator itself (goccy has no auth, and floci-gcp ignores credentials by default);
+  - the emulator itself or its admin routes (few emulators authenticate callers, and floci-gcp's IAM enforce mode skips requests that carry no Floci-issued token; [risks](emulators.md#risks-across-emulators));
   - its state files or snapshots, gold answers or grader code;
   - any reset endpoint.
 - **The grader runs after the episode, in its own sandbox,** on frozen state: a copy of the emulator's state file, or an API dump for in-memory backends ([hand-off details](harbor.md#export-layout-and-state-hand-off)).
@@ -74,22 +74,43 @@ Several clients **silently fall back to real Google** when an override isn't app
 
 ### GCP
 
+Read from the client libraries' source on 2026-12-20. A variable works only in the languages listed; everywhere else, pass an explicit endpoint **and** anonymous credentials, or the client reaches real Google with the host's Application Default Credentials (ADC).
+
+| Variable | Honored by | Not honored by (use an explicit endpoint) |
+|---|---|---|
+| `PUBSUB_EMULATOR_HOST` | Python, Go, Node, Ruby, PHP, C++ | Java (channel provider + `NoCredentialsProvider`), C#, Rust |
+| `FIRESTORE_EMULATOR_HOST` | Python, Go, Java, Node, Ruby, PHP | C#, Rust |
+| `DATASTORE_EMULATOR_HOST` | Python, Go, Node, Ruby, PHP, C++; Java only for loopback hosts (a compose service name gets TLS and ADC) | C#, Rust |
+| `SPANNER_EMULATOR_HOST` | All but C#; Node rejects a value with a scheme | C# |
+| `BIGTABLE_EMULATOR_HOST` | Python, Go, Java, Node, Ruby, PHP, C++ | C#, Rust |
+| `STORAGE_EMULATOR_HOST` | Python (value includes the scheme; anonymous only if no credentials are passed), Go (`STORAGE_EMULATOR_HOST_GRPC` for gRPC), Node (used verbatim as the base URL, while Python and Go append `/storage/v1`, so one value can't serve both against fake-gcs-server) | Java, Ruby, PHP, Rust, C# (C++ reads `CLOUD_STORAGE_EMULATOR_ENDPOINT`) |
+| `BIGQUERY_EMULATOR_HOST` | Node, Ruby; Python sets only the endpoint and still loads ADC | Go, Java, PHP, C# ([goccy recipes below](#bigquery-goccy)) |
+| `SECRET_MANAGER_EMULATOR_HOST` (and KMS, Logging, Monitoring) | **No Google library.** It is a floci-gcp convention | All: explicit endpoint + anonymous credentials |
+
 | Client | Recipe | Trap |
 |---|---|---|
-| Client libraries → Google's emulators or floci-gcp | `PUBSUB_`, `FIRESTORE_`, `DATASTORE_`, `SPANNER_`, `BIGTABLE_EMULATOR_HOST` for Google's; floci-gcp serves the first three plus `STORAGE_EMULATOR_HOST` and `SECRET_MANAGER_EMULATOR_HOST` on port 4588. Libraries skip credentials when these are set ([floci-gcp table](https://github.com/floci-io/floci-gcp#migrating-from-gcloud-emulators)) | Only libraries that read a variable honor it. Every other service needs an explicit endpoint and anonymous credentials, or it reaches real Google with the host's Application Default Credentials (ADC). The Pub/Sub clients for Java, C# and Rust ignore `PUBSUB_EMULATOR_HOST`: Java needs an explicit channel and `NoCredentialsProvider`, C# `EmulatorDetection = EmulatorOrProduction`. |
-| `gcloud` | `CLOUDSDK_AUTH_ACCESS_TOKEN` (any non-empty value) plus `CLOUDSDK_API_ENDPOINT_OVERRIDES_<SERVICE>` per API; the Storage override includes `/storage/v1/` ([floci-gcp's gcloud tests](https://github.com/floci-io/floci-gcp/tree/main/compatibility-tests/sdk-test-gcloud)) | gcloud ignores `*_EMULATOR_HOST`. Any API without an override goes to real Google. |
-| ADC-based tools: ADK, MCP Toolbox (default mode), dbt | Provide a **fake ADC**: a service-account JSON whose `token_uri` points at a local token stub (vfs-bench `token_stub.py`), or a fake metadata server (`GCE_METADATA_HOST`; [CloudBurrow credentials doc](https://github.com/cloudburrow/cloudburrow/blob/main/docs/credentials.md), [gce_metadata_server](https://github.com/salrashid123/gce_metadata_server)). Its tokens can encode the episode's principal for the IAM layer. | Without a fixture, libraries find the host's real ADC and refresh real tokens. See google-auth's [environment variables](https://github.com/googleapis/google-cloud-python/blob/main/packages/google-auth/google/auth/environment_vars.py). |
+| .NET libraries | `EmulatorDetection = EmulatorDetection.EmulatorOnly` on each builder, which throws when no emulator variable is set ([docs](https://github.com/googleapis/google-cloud-dotnet/blob/main/docs/devsite-help/emulators.md)) | They ignore every variable by default, and `EmulatorOrProduction` connects to production when the variable is missing |
+| Explicit-endpoint recipes (any language) | Pass anonymous or no credentials alongside the endpoint; for Spanner and Bigtable also turn off built-in metrics (`SPANNER_DISABLE_BUILTIN_METRICS`) | Node BigQuery with `apiEndpoint` but no variable, and Python Storage with `api_endpoint`, still authenticate with ADC. Some clients disable metrics export to Cloud Monitoring only when they see the emulator variable |
+| Firebase Admin SDKs and the Firebase CLI | `FIREBASE_AUTH_`, `FIREBASE_DATABASE_`, `FIREBASE_STORAGE_` and `CLOUD_TASKS_EMULATOR_HOST` take bare `host:port`; `STORAGE_`, `CLOUD_EVENTARC_` and `FIREBASE_DATA_CONNECT_EMULATOR_HOST` take `http://`. Use **project IDs starting with `demo-`**, so calls to anything not emulated fail | Java's Admin SDK Storage ignores both storage variables and reaches real GCS. With `FIREBASE_AUTH_EMULATOR_HOST` set, the SDK accepts unsigned ID tokens: keep it out of graders |
+| `gcloud` | `auth/disable_credentials true` (Google's Spanner recipe) or `CLOUDSDK_AUTH_ACCESS_TOKEN`, plus `CLOUDSDK_API_ENDPOINT_OVERRIDES_<SERVICE>` per API (for Storage, the bare host or `/storage/v1/` both work; [floci-gcp's tests](https://github.com/floci-io/floci-gcp/tree/main/compatibility-tests/sdk-test-gcloud)). Also disable usage reporting and update checks, and set `CLOUDSDK_CORE_SHOULD_PROMPT_TO_ENABLE_API=false` | gcloud ignores `*_EMULATOR_HOST` (it only prints them in `env-init`). Any API without an override, including implicit Resource Manager and Service Usage calls, goes to real Google. Google's Pub/Sub emulator docs say `gcloud pubsub` is unsupported against it |
+| Terraform (google provider) | `<product>_custom_endpoint` per product (with the API version path), or its environment fallback `GOOGLE_<PRODUCT>_CUSTOM_ENDPOINT` (e.g. `GOOGLE_STORAGE_CUSTOM_ENDPOINT`; in the provider source, not the docs); a fake `GOOGLE_OAUTH_ACCESS_TOKEN`; `user_project_override = false` | HashiCorp calls custom endpoints "best-effort". Products without an override, including the implicit Resource Manager, Service Usage and Billing calls, reach production. Five legacy fields (`iam_`, `billing_`, `core_billing_`, `resource_manager3_`, `cloud_resource_manager_custom_endpoint`) are silently non-functional |
+| ADC-based tools: ADK, MCP Toolbox (default mode) | Provide a **fake ADC**: a service-account JSON whose `token_uri` points at a local token stub (vfs-bench `token_stub.py`), or a fake metadata server (`GCE_METADATA_HOST`, plus `GCE_METADATA_IP` for Python; [CloudBurrow credentials doc](https://github.com/cloudburrow/cloudburrow/blob/main/docs/credentials.md), [gce_metadata_server](https://github.com/salrashid123/gce_metadata_server) in static mode). Its tokens can encode the episode's principal for the IAM layer | Without a fixture, libraries find the host's real ADC and refresh real tokens. Pin Python google-auth ≥ 2.63.0: versions 2.55.0 to 2.62.2 call `iamcredentials.googleapis.com` for any service-account credential, whatever the overrides ([CloudBurrow security doc](https://github.com/cloudburrow/cloudburrow/blob/main/docs/security.md)). See google-auth's [environment variables](https://github.com/googleapis/google-cloud-python/blob/main/packages/google-auth/google/auth/environment_vars.py) |
+| Beam | Java: `--pubsubRootUrl`, `--bigQueryEndpoint`, `--gcsEndpoint`, `NoopCredentialFactory`. Python: `--bigquery_endpoint`, Storage through `STORAGE_EMULATOR_HOST`; pin Prism with `--prism_location` | Python passes pipeline credentials explicitly, so real tokens reach the emulator; Prism downloads its binary from GitHub unless pinned |
+| Spark (Dataproc stand-in) | GCS connector `fs.gs.storage.root.url` (REST only) with `fs.gs.auth.type=UNAUTHENTICATED`; BigQuery connector `bigQueryHttpEndpoint` and `bigQueryStorageGrpcEndpoint` | The BigQuery connector needs TLS gRPC; goccy serves plaintext gRPC only ([#259](https://github.com/goccy/bigquery-emulator/issues/259)); untested |
+| Airflow (Composer stand-in) | Connection field `is_anonymous`; `BigQueryHook.get_client` honors `BIGQUERY_EMULATOR_HOST` | `get_conn` (the DB-API cursor) ignores it and reaches real BigQuery; `api_endpoint_override` exists in only about 16 hooks. composer-local-dev mounts the host's gcloud credentials: set `CLOUDSDK_CONFIG` to an empty directory |
+| Emulators that call other emulators | Set every peer variable explicitly (goccy → `STORAGE_EMULATOR_HOST`; fake-gcs-server → `PUBSUB_EMULATOR_HOST`), or point unused ones at a dead port | Unset, goccy reads real GCS and fake-gcs-server publishes to real Pub/Sub with ADC |
+| Defense in depth (untested) | `GOOGLE_CLOUD_UNIVERSE_DOMAIN` set to an unresolvable domain, so a client that missed its override builds unreachable hostnames | Read by Python api-core, Python Storage and Bigtable, C++, Beam and Airflow, not by every client: the egress test stays mandatory. It also disables Airflow's `api_endpoint_override`, breaking Airflow's routing to emulators; CloudBurrow found it breaks some clients whichever way it is set |
 
 ### BigQuery (goccy)
 
 | Client | Recipe | Trap |
 |---|---|---|
 | Python `google-cloud-bigquery` | `Client(project=P, credentials=AnonymousCredentials(), client_options=ClientOptions(api_endpoint=URL))`, or `BIGQUERY_EMULATOR_HOST=URL` *plus* explicit anonymous credentials | The env var sets only the endpoint: credentials still come from ADC. Pass `job_retry=None` until the proxy remaps errors. Storage API falls back to REST. |
-| `bq` CLI | `bq --api=http://HOST:PORT --project_id=P --oauth_access_token=placeholder …` (measured with bq 2.1.38 by [CloudBurrow](https://github.com/cloudburrow/cloudburrow/blob/main/test/compat/bq_test.go)) | `CLOUDSDK_API_ENDPOINT_OVERRIDES_BIGQUERY` is honored **only with `--nouse_google_auth`**. Without that flag, bq calls `bigquery.googleapis.com:443`. The wrapper also refuses to run without some access token. |
+| `bq` CLI | `bq --api=http://HOST:PORT --project_id=P --oauth_access_token=placeholder …` (measured with bq 2.1.38 by [CloudBurrow](https://github.com/cloudburrow/cloudburrow/blob/main/test/compat/bq_test.go); re-check on bq 2.1.40, installed here) | `CLOUDSDK_API_ENDPOINT_OVERRIDES_BIGQUERY` is honored **only with `--nouse_google_auth`**. Without that flag, bq calls `bigquery.googleapis.com:443`. The wrapper also refuses to run without some access token. |
 | MCP Toolbox | `apiEndpoint` plus `useClientOAuth: true`, which skips ADC and takes the token from each call's header ([source](https://github.com/googleapis/mcp-toolbox/blob/main/internal/sources/bigquery/bigquery.go)) | `writeMode: protected` (session-based) cannot be combined with `useClientOAuth`. |
-| dbt-bigquery | `api_endpoint` profile field ([credentials.py](https://github.com/dbt-labs/dbt-adapters/blob/main/dbt-bigquery/src/dbt/adapters/bigquery/credentials.py)) + fake ADC keyfile | Needs `statementType` recomputed by the proxy (goccy hard-codes `SELECT`). Untested end to end. |
+| dbt-bigquery | `api_endpoint` profile field plus `method: oauth-secrets` with a static `token:` and no refresh token, which avoids ADC and token refresh ([credentials.py](https://github.com/dbt-labs/dbt-adapters/blob/main/dbt-bigquery/src/dbt/adapters/bigquery/credentials.py)) | Needs `statementType` recomputed by the proxy (goccy hard-codes `SELECT`). dbt's GCS client ignores `api_endpoint` (only `STORAGE_EMULATOR_HOST` works); Python models go to the real Dataproc or Vertex AI endpoint whatever `api_endpoint` says, so fence them. Untested end to end. |
 | Go / Java clients | Go: `option.WithEndpoint` + `option.WithoutAuthentication`. Java: `setHost` + `NoCredentials` | — |
-| goccy → GCS | `STORAGE_EMULATOR_HOST=http://gcs:4443` pointing at fake-gcs-server, started with `-external-url`/`-public-host` | Unset means **real GCS** (anonymous, or `GOOGLE_APPLICATION_CREDENTIALS`). Uploads follow `Location` headers, so host port = container port, or rewrite them in the proxy. |
+| goccy → GCS | `STORAGE_EMULATOR_HOST=http://gcs:4443` pointing at fake-gcs-server, started with `-scheme http` (its default is HTTPS with a self-signed certificate) and `-external-url`/`-public-host` | Unset means **real GCS** (anonymous, or `GOOGLE_APPLICATION_CREDENTIALS`). Uploads follow `Location` headers, so host port = container port, or rewrite them in the proxy. |
 
 ### AWS (background)
 
@@ -99,7 +120,7 @@ Several clients **silently fall back to real Google** when an override isn't app
 | AWS CLI and SDKs → LocalStack, floci, MiniStack | `AWS_ENDPOINT_URL=http://HOST:4566` with dummy credentials | The same metadata trap. Dummy credentials make a missed override fail at AWS instead of acting on a real account. |
 | Local AWS API MCP Server | Runs AWS CLI commands, so the same variables should apply | Untested |
 
-**Egress test (CI):** run each client recipe in a sandbox whose network denies everything except the proxy, and assert that no DNS lookup or TCP connection to `*.googleapis.com` happens (or `*.amazonaws.com`, if AWS backends are added). CloudBurrow's bq test is a template.
+**Egress test (CI):** run each client recipe in a sandbox whose network denies everything except the proxy, and assert that no DNS lookup or TCP connection to `*.googleapis.com` happens (or `*.amazonaws.com`, if AWS backends are added). Missing credentials are not enough: anonymous paths (goccy, Python Storage reading public buckets) succeed without any. CloudBurrow's bq test is a template.
 
 ## Real-cloud track
 
@@ -121,7 +142,7 @@ This covers production-mode evals and differential tests.
   - a credential-injecting proxy for remote MCP servers.
   - Note that its BigQuery "downscoping" is subject to the Credential Access Boundary limit above.
   - Its author's [gcloud-hosted-harbor](https://github.com/vladkol/gcloud-hosted-harbor) (Harbor on Cloud Run) blocks task containers from the real metadata server with iptables: do the same on any GCP-hosted runner.
-- **Not researched yet:** VPC Service Controls and org-policy constraints (they need an organization).
+- **VPC Service Controls and org-policy constraints need an organization** for real-cloud tests. Locally nothing models them faithfully: Noctaxris-GCP enforces two org-policy constraints and a light perimeter check, and KCC's mocks store both as CRUD only ([catalog](emulator-catalog.md#security-identity-and-observability)).
 
 ### AWS (background)
 

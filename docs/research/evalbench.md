@@ -127,7 +127,7 @@ EvalBench sees only CLI stdout: no per-step control, no token IDs, no hook betwe
 - DQL and DML rely on rollback, which the Redis cache path drops (fix PR #783 open) and SQLite DDL-as-DQL escapes (#187).
 - BigQuery gets no temp users, so DQL runs with full ADC; interact mode hands the admin connection to work items.
 
-**Spanner:** `use_managed_emulator: true` starts `gcloud emulators spanner` itself, restarted per database, because the emulator "does not free storage on DELETE/DROP". Plan the same for long RL runs.
+**Spanner:** `use_managed_emulator: true` starts `gcloud emulators spanner` itself, restarted per database, because the emulator "does not free storage on DELETE/DROP". Spanner emulator v1.5.59 (2026-10-14) fixed that ([#387](https://github.com/GoogleCloudPlatform/cloud-spanner-emulator/issues/387)), so a fresh database per episode in one process now works; still recycle processes periodically, since long-lived ones slow down as sessions leak ([catalog](emulator-catalog.md#spanner)).
 
 **Running it on goccy:**
 - The BigQuery connector calls `bigquery.Client(project=…)` with no endpoint option. `BIGQUERY_EMULATOR_HOST` plus fake ADC should reach goccy ([client wiring](runtime-and-isolation.md#bigquery-goccy)), or a `connector_class` can replace the connector.

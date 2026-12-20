@@ -1,6 +1,6 @@
 # Research: cloud platforms as RL environments, on local emulators
 
-*Investigated 2026-12-19; the EvalBench, Harbor, Terminal-Bench and env-rl deep dives, the study of agents on data-engineering (DE) tasks and the DE benchmark landscape on 2026-12-20. Facts are as of those dates; star counts, versions and statuses drift. Key claims were re-checked independently.*
+*Investigated 2026-12-19; the EvalBench, Harbor, Terminal-Bench and env-rl deep dives, the study of agents on data-engineering (DE) tasks, the DE benchmark landscape and the GCP emulator survey on 2026-12-20. Facts are as of those dates; star counts, versions and statuses drift. Key claims were re-checked independently.*
 
 **Scope.** Multi-service GCP environments on local emulators. BigQuery, the first slice, is kept as a service deep dive ([bigquery.md](bigquery.md)). Other clouds (AWS, Azure, OCI, Alibaba) are not targets for now. They and adjacent benchmark families (SRE, IaC, security, tool use) are tracked as background.
 
@@ -21,7 +21,7 @@ Details are in [prior-art.md](prior-art.md). What we plan to build from this, an
 
 | Layer | Choice | Why / where |
 |---|---|---|
-| Backends | [floci-gcp](https://github.com/floci-io/floci-gcp) for multi-service tasks, goccy for BigQuery SQL, Google's emulators for single-service tasks and as fidelity references | Compared in [emulators.md](emulators.md). floci-gcp is not yet tested hands-on (open question 1) |
+| Backends | [floci-gcp](https://github.com/floci-io/floci-gcp) for multi-service tasks, goccy for BigQuery SQL, Google's emulators for single-service tasks and as fidelity references, and specialists that execute what floci-gcp doesn't (Functions Framework, the Cloud Tasks emulator, Beam runners) | Google's `gcloud` emulators cover only five services, plus the Firebase suite; few emulators authenticate callers and none evaluates IAM faithfully. → [emulators.md](emulators.md), [catalog](emulator-catalog.md). floci-gcp is not yet tested hands-on (open question 1) |
 | Episode reset | Fresh emulator state per episode: a reset endpoint or restart (floci-gcp, Google's emulators), or a golden-file copy (goccy, ~0.13 s) | Long-lived goccy processes leaked memory and slowed down, and leftover state adds reward noise; only goccy's reset is measured so far. On a Substrate cluster, env-rl's golden snapshots and forks do the same at fleet scale. → [checklist item 16](design-checklist.md#determinism-isolation-and-throughput), [emulators.md](emulators.md#backend-specifics-for-rl-use), [env-rl](runtime-and-isolation.md#env-rl-on-agent-substrate) |
 | Fidelity | Admit only tasks whose operations pass our differential parity suite against real GCP, modeled on the AWS Emulator's fidelity tests. A fidelity proxy remaps errors and fences unsupported features | → [checklist items 11–12](design-checklist.md#fidelity-sim-to-real), [emulators.md](emulators.md#backend-specifics-for-rl-use), [BigQuery proxy](bigquery.md#fidelity-proxy) |
 | Isolation | The agent sees only the tools; emulators, state files and graders sit outside its sandbox. Every client is wired fail-closed, with an egress test | Several clients silently fall back to the real cloud. → [runtime-and-isolation.md](runtime-and-isolation.md) |
@@ -47,7 +47,8 @@ Details are in [prior-art.md](prior-art.md). What we plan to build from this, an
 
 | Note | Contents |
 |---|---|
-| [emulators.md](emulators.md) | GCP backends compared (floci-gcp, Google's emulators, the Firebase suite, goccy); specialists, other clouds, mocks; new-emulator checklist; backend specifics for RL use |
+| [emulators.md](emulators.md) | GCP emulators overview: coverage by service and maker, backends compared (floci-gcp, Google's emulators, the Firebase suite, goccy), specialists, how they connect, shared risks, other clouds, mocks; new-emulator checklist; backend specifics for RL use |
+| [emulator-catalog.md](emulator-catalog.md) | Every GCP emulator, local runtime and mock found, by family: maker, license, platform, gaps, bugs, reset, risks; services with no local option |
 | [bigquery.md](bigquery.md) | BigQuery: emulator options, hands-on results for goccy v0.8.1, operating model, fidelity proxy, sim-to-real strategy |
 | [runtime-and-isolation.md](runtime-and-isolation.md) | Episode topology, where training and eval run (managed venues, env-rl), fail-closed client wiring, real-GCP safety controls |
 | [agent-interface.md](agent-interface.md) | Official tool surfaces per cloud, action spaces for the whole API, the BigQuery MCP server in detail, facade duties, docs to mirror |
@@ -68,7 +69,7 @@ Details are in [prior-art.md](prior-art.md). What we plan to build from this, an
 
 | Path | Contents |
 |---|---|
-| [reference/](reference/) | BigQuery MCP server tool schemas (`tools/list`, query output schema); [de-benchmarks.csv](reference/de-benchmarks.csv), all 528 checked DE benchmark entries |
+| [reference/](reference/) | BigQuery MCP server tool schemas (`tools/list`, query output schema); [de-benchmarks.csv](reference/de-benchmarks.csv), all 528 checked DE benchmark entries; [gcp-emulators.csv](reference/gcp-emulators.csv), the GCP emulator inventory |
 | [../../spikes/bigquery-emulator/](../../spikes/bigquery-emulator/) | Probe and reset-benchmark scripts behind the goccy results |
 | [../../spikes/tb-hub-scores/](../../spikes/tb-hub-scores/) | Pulls per-task leaderboard scores and trial archives from the public Harbor Hub |
 
@@ -77,14 +78,14 @@ Details are in [prior-art.md](prior-art.md). What we plan to build from this, an
 1. **floci-gcp hands-on spike:**
    - One pipeline task end to end (Cloud Storage → Pub/Sub → push to an HTTP handler): build it, trigger it, reset, grade.
    - Measure startup time, memory, reset cost and error shapes, and compare its Pub/Sub and Firestore behavior with Google's emulators.
-   - Blocked on this machine for now: floci-gcp ships only as a Docker image, Docker Desktop's WSL integration is off, and the apt-installed gcloud has no emulator packages.
+   - Blocked on this machine for now: floci-gcp ships only as Docker images, Docker Desktop's WSL integration is off, and the apt-installed gcloud has no emulator packages. Without Docker, floci-gcp would have to be built from source (Java 25 or Mandrel). Google's Firestore and Datastore emulators also need Java 25 (this machine has 8); the Spanner and Bigtable emulators are native binaries and need no JDK.
 2. **GCP fidelity suite:** floci-gcp has no measured fidelity. Start offline by replaying Config Connector's (KCC) golden HTTP logs (mostly recorded from real GCP) against it. Then build a differential suite against a cost-capped real GCP project, in the AWS Emulator's style ([design](emulators.md#other-clouds-background)).
 3. **Throughput:**
    - Measure instances per node, warm-pool size and reset latency under real rollout concurrency.
    - TRL opens `generation_batch_size` sessions at once.
    - Compare our in-process pool with env-rl's fork and golden-snapshot restore (needs a Substrate cluster; Kind needs Docker).
 4. **Grader state hand-off:** the planned snapshot hand-off to a separate verifier ([harbor.md](harbor.md#export-layout-and-state-hand-off)) is untested. Validate it on at least one Docker-in-Docker (DinD) provider, and on local Docker under `no-network`, where multi-service compose currently breaks ([harbor#3992](https://github.com/harbor-framework/harbor/issues/3992)).
-5. **IAM scope:** floci-gcp enforces IAM for a subset of services in an opt-in mode; Google's emulators and goccy have none. floci-gcp also skips the `actAs` check, which 15 of the 18 GCP privilege-escalation labs in Datadog's [Pathfinding Labs](tasks-and-rewards.md#sources) need. Decide which permission tasks v1 hosts, and what the proxy must evaluate (`actAs` first).
+5. **IAM scope:** floci-gcp enforces IAM for a subset of services in an opt-in mode, and skips requests that carry no Floci-issued token; Google's emulators and goccy have none. floci-gcp also skips the `actAs` check, which 15 of the 18 GCP privilege-escalation labs in Datadog's [Pathfinding Labs](tasks-and-rewards.md#sources) need. Decide which permission tasks v1 hosts, and what the proxy must evaluate (`actAs` first).
 6. **BigQuery engine lineage:**
    - Run the probe against the [Flip-to fork](https://github.com/Flip-to/bigquery-emulator/tree/flipto/main), CloudBurrow's patched build and zigquery.
    - Decide: pinned upstream goccy, one of those alternatives, or our own fork. Our own fork would at least carry the frozen-clock and UTC-default-zone patches.
@@ -92,3 +93,4 @@ Details are in [prior-art.md](prior-art.md). What we plan to build from this, an
 8. **Sim-to-real budget and data licensing:**
    - A cost-capped real GCP project for parity tests ([caps](runtime-and-isolation.md#real-cloud-track)). DML parity needs billing: BigQuery's sandbox tier has no DML.
    - Confirm terms for any public datasets we redistribute; prefer regenerated theLook data.
+9. **Emulator licenses:** the Pub/Sub, Firestore and Datastore emulator JARs (and Firebase's) ship with no license file, and GCP's terms set conditions on publishing benchmark results measured on real GCP. Confirm we may redistribute the JARs in images and publish fidelity scores ([risks](emulators.md#risks-across-emulators)).

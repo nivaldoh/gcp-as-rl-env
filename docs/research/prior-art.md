@@ -137,5 +137,5 @@ Azure emulators (floci-az, LocalStack for Azure, Microsoft's single-service emul
   - `google/skills`;
   - any Gemini Cloud Assist evaluation.
 - **Skill2Env releases:** the GCP task count, and whether its mocks improve.
-- **Emulator releases:** floci-gcp's coverage and fidelity, Vera's Compute Engine emulator, new GCP emulators, LocalStack for GCP (private preview with a waitlist; [details](emulators.md#mocks-tooling-and-watch-list)), and the AWS Emulator's fidelity method ([emulators.md](emulators.md)).
+- **Emulator releases:** floci-gcp's coverage and fidelity, Vera's Compute Engine emulator, new GCP emulators, LocalStack for GCP (a waitlist for a private preview opening early 2027; [details](emulators.md#mocks-tooling-and-watch-list)), young challengers such as spanbolt and Firenook ([catalog](emulator-catalog.md)), and the AWS Emulator's fidelity method ([emulators.md](emulators.md)).
 - **Code releases** from the two research lines above (CloudEmu, CloudFS/InfraCTF), and the managed-cloud tasks planned for [InfraBench](adjacent-benchmarks.md#sre-kubernetes-and-aiops).
