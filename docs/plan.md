@@ -37,9 +37,9 @@ Coverage for data-engineering work:
 | BigQuery SQL, DDL/DML, loads | goccy v0.8.1, pinned | Fidelity proxy | Probed: 13 of 52 features fully work, some silently wrong ([results](research/bigquery.md#goccy-v081-hands-on-results)) |
 | dbt on BigQuery | goccy via dbt-bigquery's `api_endpoint` | Proxy recomputes `statementType` (goccy reports `SELECT`) | Blocked until the proxy does; untested |
 | Cloud Storage | fake-gcs-server or floci-gcp | — | goccy reading `gs://` from floci-gcp untested |
-| Pub/Sub, event triggers | floci-gcp; Google's emulator as reference | Fence documented gaps | Untested here (floci-gcp needs Docker, Google's emulator a newer JDK) |
+| Pub/Sub, event triggers | floci-gcp; Google's emulator as reference | Fence documented gaps | Untested |
 | Dataflow | Beam Prism runner (binary pre-staged; it has no Pub/Sub I/O) | Mocked Dataflow job API | Untested |
-| Composer (Airflow) | composer-local-dev (Google's images) | Credential and endpoint fences: it mounts the host's gcloud credentials, and Airflow's BigQuery cursor reaches real BigQuery | Needs Docker; untested |
+| Composer (Airflow) | composer-local-dev (Google's images) | Credential and endpoint fences: it mounts the host's gcloud credentials, and Airflow's BigQuery cursor reaches real BigQuery | Untested |
 | IAM, policy tags | floci-gcp enforce mode (a subset, skipped without a Floci-issued token); none in goccy | IAM evaluator in the proxy | Not built |
 | Dataproc, Dataform | Local Spark with Google's BigQuery and Storage connectors; the Dataform CLI (`compile` is offline; `run` writes metadata to real Knowledge Catalog, and goccy v0.8.1 fails on the DDL and `MERGE` it generates). Control-plane APIs only in CloudBurrow, JaisCloud (Dataproc) and KCC's CRUD mocks | Mocked control planes; fences | Untested |
 
@@ -60,7 +60,7 @@ Backend details: [emulators.md](research/emulators.md#coverage-by-service) and t
 ## Milestones
 
 **M0. Unblock and decide.**
-- Enable Docker in WSL; floci-gcp and Composer need it. Install a Java 25 JDK for Google's Firestore and Datastore emulators and Firebase CLI v16 (this machine has Java 8).
+- Done 2026-12-20: Docker Engine and Java 25 on the WSL2 dev machine ([setup](../README.md#development-environment)). Still to install: gcloud's emulator packages.
 - Run the floci-gcp spike and the BigQuery engine-lineage probe ([open questions](research/README.md#open-questions-to-settle-early) 1 and 6).
 - Exit: an engine choice for BigQuery, and floci-gcp measured on one pipeline task.
 

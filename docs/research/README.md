@@ -78,12 +78,12 @@ Details are in [prior-art.md](prior-art.md). What we plan to build from this, an
 1. **floci-gcp hands-on spike:**
    - One pipeline task end to end (Cloud Storage → Pub/Sub → push to an HTTP handler): build it, trigger it, reset, grade.
    - Measure startup time, memory, reset cost and error shapes, and compare its Pub/Sub and Firestore behavior with Google's emulators.
-   - Blocked on this machine for now: floci-gcp ships only as Docker images, Docker Desktop's WSL integration is off, and the apt-installed gcloud has no emulator packages. Without Docker, floci-gcp would have to be built from source (Java 25 or Mandrel). Google's Firestore and Datastore emulators also need Java 25 (this machine has 8); the Spanner and Bigtable emulators are native binaries and need no JDK.
+   - Unblocked 2026-12-20: Docker Engine and Java 25 now run on the dev machine ([setup](../../README.md#development-environment)). Google's emulators still need gcloud's emulator packages installed.
 2. **GCP fidelity suite:** floci-gcp has no measured fidelity. Start offline by replaying Config Connector's (KCC) golden HTTP logs (mostly recorded from real GCP) against it. Then build a differential suite against a cost-capped real GCP project, in the AWS Emulator's style ([design](emulators.md#other-clouds-background)).
 3. **Throughput:**
    - Measure instances per node, warm-pool size and reset latency under real rollout concurrency.
    - TRL opens `generation_batch_size` sessions at once.
-   - Compare our in-process pool with env-rl's fork and golden-snapshot restore (needs a Substrate cluster; Kind needs Docker).
+   - Compare our in-process pool with env-rl's fork and golden-snapshot restore (needs a Substrate cluster: GKE, or Kind locally, which needs cgroup v2 on the dev machine; see [env-rl](runtime-and-isolation.md#env-rl-on-agent-substrate)).
 4. **Grader state hand-off:** the planned snapshot hand-off to a separate verifier ([harbor.md](harbor.md#export-layout-and-state-hand-off)) is untested. Validate it on at least one Docker-in-Docker (DinD) provider, and on local Docker under `no-network`, where multi-service compose currently breaks ([harbor#3992](https://github.com/harbor-framework/harbor/issues/3992)).
 5. **IAM scope:** floci-gcp enforces IAM for a subset of services in an opt-in mode, and skips requests that carry no Floci-issued token; Google's emulators and goccy have none. floci-gcp also skips the `actAs` check, which 15 of the 18 GCP privilege-escalation labs in Datadog's [Pathfinding Labs](tasks-and-rewards.md#sources) need. Decide which permission tasks v1 hosts, and what the proxy must evaluate (`actAs` first).
 6. **BigQuery engine lineage:**

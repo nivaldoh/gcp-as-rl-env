@@ -56,7 +56,7 @@ Gaps:
 - **The agent shares the actor with the emulator.** Its shell sees the same network namespace and filesystem, so it can call `127.0.0.1:<emulator port>` or read state files and bypass the proxy. Two ways to keep [the topology rule](#episode-topology), both untested:
   - run the agent loop outside the actor, with tools only;
   - give the agent a separate Unix user and file permissions, and make the emulator accept only the proxy.
-- **Needs a Substrate cluster.** That means GKE, or Kind for development (Kind needs Docker, which is off on this machine for now; see [open questions](README.md#open-questions-to-settle-early) 1 and 3). Snapshots go to object storage.
+- **Needs a Substrate cluster.** That means GKE, or Kind for development. Kind on the WSL2 dev machine first needs cgroup v2: WSL defaults to v1, Kubernetes deprecated v1 in 1.35 and the kubelet now refuses it unless `failCgroupV1` is false ([cgroup docs](https://kubernetes.io/docs/concepts/architecture/cgroups/)), and kind's [known issues](https://kind.sigs.k8s.io/docs/user/known-issues/) list cluster-creation failures on WSL2. Snapshots go to object storage.
 - **No documented Docker inside an actor.** floci-gcp's container-backed services (Cloud Run, Cloud SQL, Kafka, GKE, its BigQuery engine) can't run there; goccy and the other plain-process emulators can.
 - **Harbor provider limits:**
   - one container per trial;
