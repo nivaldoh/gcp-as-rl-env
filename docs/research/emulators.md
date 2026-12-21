@@ -1,6 +1,6 @@
 # Cloud emulators: the backends
 
-*Checked 2026-12-20.* An emulator re-implements a cloud's APIs locally. It accepts the same requests, returns the same response shapes and keeps its own state. It is not the provider's production service, though some reuse parts of it (goccy and Google's Spanner emulator run Google's GoogleSQL analyzer), so how faithful it is varies by service and has to be measured.
+*Checked 2026-12-20; hosting beyond data engineering added 2026-12-21.* An emulator re-implements a cloud's APIs locally. It accepts the same requests, returns the same response shapes and keeps its own state. It is not the provider's production service, though some reuse parts of it (goccy and Google's Spanner emulator run Google's GoogleSQL analyzer), so how faithful it is varies by service and has to be measured.
 
 This note is the overview: who makes what, which backends we pick, how they connect, and the risks they share. Per-emulator detail is in [emulator-catalog.md](emulator-catalog.md), the inventory in [reference/gcp-emulators.csv](reference/gcp-emulators.csv), and the BigQuery deep dive (with hands-on results) in [bigquery.md](bigquery.md). Other clouds' emulators are kept as background.
 
@@ -19,6 +19,7 @@ This note is the overview: who makes what, which backends we pick, how they conn
   - specialists that execute what floci-gcp doesn't: Functions Framework, the Cloud Tasks emulator, Beam runners;
   - our proxy for error shapes, unsupported features, IAM and admin-route blocking.
 - **Config Connector's golden HTTP logs, mostly recorded from real GCP, are a free offline fidelity corpus** ([below](#mocks-tooling-and-watch-list)): the first pass of a fidelity suite, before any billed project.
+- **Beyond data engineering, real engines carry the data plane** (Postgres, Valkey, Google's database emulators, Prometheus). The gaps are managed AI, ANN search, Kubernetes nodes and GPUs, plus four blockers to running a task the same in both modes ([below](#hosting-beyond-data-engineering)).
 - **Other clouds are background only** ([below](#other-clouds-background)). The official AWS Emulator shows what measured fidelity looks like, and we copy that test design.
 
 ## Coverage by service
@@ -33,19 +34,19 @@ Who can serve each GCP service locally. **Google** means a documented Google pro
 | Firestore, Datastore | gcloud emulator (Java 25), also in Firebase | — | floci-gcp, Firenook, guibeira (Datastore) | Google's (Datastore mode replaces the legacy emulator) |
 | Spanner | Spanner emulator (C++); Spanner Omni (restrictive terms) | — | spanbolt, handy-spanner | Google's; watch spanbolt |
 | Bigtable | cbtemulator (Go) | — | little_bigtable, Fullstory, floci-gcp (unreleased) | cbtemulator behind an RPC allowlist |
-| Cloud SQL, AlloyDB, Memorystore | AlloyDB Omni (restrictive terms) | — | Stock PostgreSQL, MySQL, Valkey; floci-gcp for the admin API | Stock engines plus the proxy |
-| Cloud Run, Cloud Run functions | Functions Framework (runtime only) | — | floci-gcp (Cloud Run with Docker; functions stored only) | floci-gcp plus Functions Framework targets |
-| Cloud Tasks | Firebase (task queues) | — | aertje/cloud-tasks-emulator, mwpryer and ken109 emulators, floci-gcp (stores only) | aertje; evaluate mwpryer for gcloud and REST |
+| Cloud SQL, AlloyDB, Memorystore | AlloyDB Omni (restrictive terms) | — | Stock PostgreSQL, MySQL, Valkey; floci-gcp for the admin API; CloudBurrow and groundfog for the connector handshake | Stock engines plus the proxy |
+| Cloud Run, Cloud Run functions | Functions Framework (runtime only) | — | floci-gcp (v2 API; Cloud Run with Docker; functions stored only); CloudBurrow (the v1 API `gcloud run deploy` uses) | floci-gcp plus Functions Framework targets |
+| Cloud Tasks | Firebase (task queues) | — | aertje/cloud-tasks-emulator, mwpryer and ken109 emulators, floci-gcp (stores only) | mwpryer (MIT; gRPC, REST and gcloud; [README Q7](../../README.md#key-decisions-answer-before-m0)); aertje where clients use gRPC only |
 | Cloud Scheduler | — | — | floci-gcp | floci-gcp, with manual `RunJob` |
 | Eventarc | Firebase (custom events only) | — | floci-gcp | floci-gcp |
 | Workflows | — | — | gcw-emulator, CloudBurrow | Evaluate both |
-| IAM | — | — | floci-gcp, groundfog and CloudBurrow (deny policies), Noctaxris (org policies) | Our proxy, seeded from iam-dataset |
+| IAM | — | — | floci-gcp (no `actAs`), groundfog, CloudBurrow (`actAs`, deny, boundaries, org policies), Noctaxris (wrongly grants `actAs` through Token Creator) | Our proxy, seeded from iam-dataset; CloudBurrow as a differential oracle |
 | Secret Manager, KMS | — | — | floci-gcp, Blackwell | floci-gcp |
 | Logging, Monitoring | — | — | floci-gcp (subset) | floci-gcp; journal in the proxy |
 | Dataflow, Dataproc, Composer, Dataform | composer-local-dev, Dataform CLI (runtimes; no control-plane APIs) | Spark connectors | Beam runners (ASF); CloudBurrow (executes, unmeasured) | Runtimes for execution tasks; KCC mocks for the job APIs, or fence them |
-| GKE, Compute Engine | — | — | kind/k3s; floci-gcp; Vera (Compute) | Kubernetes API on kind; control planes stored |
+| GKE, Compute Engine | — | — | kind/k3s (privileged), kwok (unprivileged); floci-gcp; Vera (Compute) | kwok for API and scheduling; kind only where privileged containers run ([Kubernetes](emulator-catalog.md#kubernetes)); control planes stored |
 | Metadata server, ADC | — | LUCI gcemeta | gce_metadata_server | gce_metadata_server (static mode) |
-| Vertex AI, Gemini | — | genai replay client | aimock | Record and replay |
+| Vertex AI, Gemini | — | genai replay client; KCC `mockaiplatform` | aimock; LiteLLM in front of llama.cpp | aimock fixtures; a local model only behind fixture or invariant graders ([AI services](emulator-catalog.md#ai-services)) |
 | Everything else | — | `mockgcp` (~150 control-plane CRUD mocks) | — | Record and replay, or fence ([no local option](emulator-catalog.md#no-local-option)) |
 
 ## GCP backends compared
@@ -116,13 +117,35 @@ Missing edges to fence or emulate: Pub/Sub BigQuery subscriptions (Google's emul
 |---|---|---|
 | Silent fallback to real GCP | Unsupported variables (`SECRET_MANAGER_EMULATOR_HOST`; `PUBSUB_EMULATOR_HOST` in Java, C# and Rust; `STORAGE_EMULATOR_HOST` outside Go, Python and Node; .NET without `EmulatorDetection`); emulator-to-emulator calls (goccy, fake-gcs-server); runtimes (Prism download, Dataform metadata, composer-local-dev credentials, gce_metadata_server default modes); Firebase Hosting's Cloud Run rewrites, which reach the live service | Fail-closed wiring, no credentials in the sandbox, `demo-*` Firebase projects, and a DNS/TCP egress test ([runtime-and-isolation.md](runtime-and-isolation.md#client-wiring-offline-fail-closed)) |
 | Unauthenticated admin and control routes | floci-gcp `/_floci/*` and `/_floci-gcp/*`; fake-gcs-server `/_internal/*`; Firestore wipe and the `Bearer owner` admin token; Datastore `POST /reset`; Firebase hub exports; spanbolt's Control service (its snapshot calls write arbitrary server paths); Firenook's console; fakegcp `/mock/*`; LocalCloud `/seed` and `/mcp`; CloudBurrow's `clock:advance` | Emulator ports unreachable from the agent; the proxy forwards only an allowlist of API routes |
-| Forged identity | Firebase Auth's emulator accepts unsigned tokens, and so does any Admin SDK with `FIREBASE_AUTH_EMULATOR_HOST` set; floci-gcp enforce mode skips non-Floci credentials, and groundfog and CloudBurrow treat credential-less callers as owner | Keep emulator variables out of graders; enforce IAM in the proxy |
+| Forged identity | Firebase Auth's emulator accepts unsigned tokens, and so does any Admin SDK with `FIREBASE_AUTH_EMULATOR_HOST` set; the Functions emulator skips ID-token and App Check verification; floci-gcp enforce mode skips non-Floci credentials, and groundfog and CloudBurrow treat credential-less callers as owner | Keep emulator variables out of graders; enforce IAM in the proxy |
 | SSRF | Pub/Sub push, Eventarc, Scheduler and Cloud Tasks targets the agent can set | No-egress network; block metadata and grader IPs |
 | Crashes and leaks | cbtemulator panics on unimplemented RPCs; Spanner wedges on some session deletes and slows as sessions leak; goccy memory growth | Allowlist RPCs; recycle processes; health-check between episodes |
 | Licensing | Closed JARs with no license file (Pub/Sub, Firestore, Datastore, Firebase); Spanner and AlloyDB Omni, LocalCloud and Microsoft's Kusto emulator bar publishing benchmark results, and LocalStack bars benchmarking itself; Vyomi is BSL. GCP's General Service Terms §7 also govern publishing differential results measured on real GCP (replication details, reciprocal testing, and no third party running the tests) | Read terms before adopting; keep proprietary engines out of published images; legal review before publishing fidelity scores |
 | Platform | Java 25 for Firestore, Datastore and Firebase v16 (Pub/Sub: Java 11); Spanner's gcloud component is x86_64 only; floci-gcp needs x86-64-v3; the Docker socket (floci-gcp compute services, composer-local-dev, CloudBurrow) is root-equivalent | Pin a JDK in the image; prefer mock modes or a separate container runtime for compute |
 | Supply chain | Firebase skips checksums when `*_EMULATOR_VERSION` is set; Prism downloads unpinned; floci-gcp images unsigned; gcw-emulator ships no checksums; the Flip-to fork uses a mutable tag | Pin by digest or checksum, vendor binaries into images, no runtime downloads |
 | Maintenance | goccy upstream dormant; most third-party emulators have one maintainer, several largely written by coding agents; floci-gcp changes fast | Pin versions, re-run parity tests on every upgrade, keep each backend swappable |
+
+## Hosting beyond data engineering
+
+*Checked 2026-12-21; desk research, nothing run; footprints and live latencies unmeasured.* Which of these v1 may use is [README Q7](../../README.md#key-decisions-answer-before-m0)'s pool. Per-emulator detail is in the [catalog](emulator-catalog.md); task shapes in [ml-ai-engineering.md](ml-ai-engineering.md#task-shapes) and [backend-infra.md](backend-infra.md#task-shapes); live prices in [runtime-and-isolation.md](runtime-and-isolation.md#live-cost-per-trial).
+
+| Domain | Emulator mode | Live mode | Gaps |
+|---|---|---|---|
+| ML engineering | CPU training (scikit-learn, XGBoost, CPU PyTorch); prediction server as a process under Vertex's `AIP_*` contract; KFP `SubprocessRunner`; KCC mocks for job and endpoint CRUD | Vertex custom jobs, endpoints, Pipelines; Cloud Run GPUs | No GPU locally; KFP-to-Vertex parity unmeasured; goccy has no BigQuery ML; endpoints bill while deployed (scale-to-zero is Preview) |
+| AI engineering | aimock fixtures, or LiteLLM → llama.cpp with an Apache-2.0 CPU model; pgvector 0.8.5 or valkey-search; ADK sessions on Postgres | Gemini API, Agent Platform, Cloud SQL or AlloyDB Express, Memorystore | Model quality differs by mode; CPU decoding not batch-invariant; no local ScaNN or Vector Search ANN; Agent Runtime and Memory Bank live only; the Gemini configuration's inference host is the task's API too |
+| Backend | Stock Postgres, and Valkey behind a `NOPERM` fence; Google's Firestore, Spanner, Bigtable emulators; agent containers as Cloud Run; mwpryer or aertje (Cloud Tasks); floci-gcp (Pub/Sub, Scheduler, Eventarc) | Cloud Run, Cloud SQL, Memorystore, Firestore, Cloud Tasks | Blockers 1–3 below; Firestore locking and indexes; Spanner serializes writers; Bigtable's eager GC; TTLs unmodeled |
+| Infrastructure, SRE | kwok for the Kubernetes API; Terraform → floci-gcp or KCC's mockgcp-server; Prometheus and `promtool`; OTel Collector | GKE Autopilot, Cloud Run, Terraform on a disposable project, Cloud Monitoring PromQL | kind fails under gVisor; no Autopilot mutation, Workload Identity or GKE Ingress; traffic splits only on CloudBurrow; floci-gcp stores PromQL without evaluating it |
+| Security | IAM evaluator in our proxy, CloudBurrow as reference; CloudBurrow for time travel, soft delete, part of DLP | A sandbox org; IAM changes take 2–7 min or more to propagate | floci-gcp lacks `actAs`; policy tags, masking and VPC-SC enforced nowhere faithfully; live retention windows outlast any trial |
+| App backends (Firebase) | Google's suite with `demo-*` projects; `@firebase/rules-unit-testing` run by the grader | Rules API `projects.test` (no deploy); Identity Platform for tenants and blocking functions | Triggers never redeliver; Functions skip token checks; SQL Connect shares one session; no App Check, AI Logic, Remote Config or FCM emulator |
+
+**Four blockers.** No service beyond BigQuery, Cloud Storage and Pub/Sub has a client path proven to run the same in both modes (2026-12-21). [README Q31](../../README.md#defaults-to-confirm-before-building-m2)'s third exception allows blocker 1's DNS/TLS interception (for services without an emulator env var, such as Secret Manager), while explicitly fencing Cloud SQL connectors in v1 in favor of plain Postgres; [README Q28](../../README.md#defaults-to-confirm-before-building-m2) already pre-provisions Cloud SQL; the rest are post-v1 proposals, not README questions. The `--no-build` executor would be ours, which Q31 otherwise rules out.
+
+| Blocker | Evidence | Proposed default |
+|---|---|---|
+| 1. Client control paths | Connectors and `gcloud sql connect` need `generateEphemeralCert` and TLS on 3307 (CloudBurrow and groundfog only); Secret Manager has no emulator variable; AlloyDB connectors speak only TLS gRPC | DNS plus TLS interception of the task's `*.googleapis.com` hosts in the proxy, with a per-task CA, in both modes; the proxy answers the Cloud SQL handshake and relays 3307 ([wiring](runtime-and-isolation.md#proposal-dns-and-tls-interception)) |
+| 2. Deploys | `gcloud run deploy` speaks Cloud Run's v1 Knative API, served only by CloudBurrow on kind; `--source` adds Cloud Build, Artifact Registry and Cloud Storage | The grader builds the agent's Dockerfile, or a `--no-build` source tree, outside the sandbox and runs it beside the emulators (live: deploys it). Deploy and build commands are fenced in both modes; an alternative to [README Q8](../../README.md#key-decisions-answer-before-m0)'s deploy path |
+| 3. Instance lifecycle and cost | Cloud SQL create takes "several minutes" (third parties: 3–20 min); Spanner and Bigtable bill a 1-hour minimum; local instance admin executes only on CloudBurrow | Pre-provision instances: sidecars in emulator mode; live, README Q28 keeps one per pool project and resets databases per trial (creating per trial would end idle billing but add minutes of setup). Fence instance create, resize, patch and delete in both modes; databases, users, schemas and indexes stay open where an executor exists |
+| 4. Live networking | Memorystore for Valkey is reachable only through Private Service Connect | The ops project is a Shared VPC host, or each instance registers a PSC endpoint in the live VM's VPC ([details](runtime-and-isolation.md#live-cost-per-trial)) |
 
 ## Other clouds (background)
 
@@ -131,10 +154,10 @@ Other clouds (AWS, Azure, OCI, Alibaba) are not targets for now. They are tracke
 | Emulator | Key facts |
 |---|---|
 | [AWS Emulator](https://github.com/aws/aws-emulator) | Amazon's official emulator (CC0, free). 380 services; native Linux package. Publishes per-service [fidelity scores](https://github.com/aws/aws-emulator/releases) from 69,723 public tests against real AWS: 78% pass overall, DynamoDB 93%, SQS 88%, Lambda 82%, S3 81%, EC2 62%, CloudFormation 35% (release v1.0.1332). IAM is not faithful. In memory only |
-| [LocalStack](https://www.localstack.cloud/) | Mature, services trigger each other. Commercial since 2026-03-23: the free plan is non-commercial, and automated use goes through sales ([plans](https://docs.localstack.cloud/aws/licensing/)). IAM enforcement and snapshots on paid plans |
-| [floci](https://github.com/floci-io/floci) | floci-gcp's AWS sibling. MIT, about 100 services, ~33k★. Same `/_floci` harness API as floci-gcp |
+| [LocalStack](https://www.localstack.cloud/) | Mature, services trigger each other. Commercial since 2026-03-23: the free plan is non-commercial, and automated use goes through sales ([plans](https://docs.localstack.cloud/aws/licensing/)). IAM enforcement and snapshots on paid plans. The open-source repo is archived (last push 2026-03-23) and 2026.03.0 needs an auth token; [LocalEmu](https://github.com/localemu/localemu) forks the archived code (Apache-2.0 per its README; GitHub: NOASSERTION) |
+| [floci](https://github.com/floci-io/floci) | floci-gcp's AWS sibling. MIT, 120+ services documented, 32.6k★, v2.7.0 (2026-12-15). Same `/_floci` harness API as floci-gcp. Its docs claim SQS FIFO dedup, a 60 s DynamoDB TTL sweep that writes stream records, and Lambda in Docker with AWS's retry defaults; Lambda and ElastiCache need the Docker socket. No fidelity published against AWS |
 | [MiniStack](https://github.com/ministackorg/ministack) | MIT, 60+ services, multi-account and multi-region |
-| [moto](https://github.com/getmoto/moto) | Python mocks of AWS APIs with a server mode (Apache-2.0) |
+| [moto](https://github.com/getmoto/moto) | Python mocks of AWS APIs with a server mode (Apache-2.0; 5.2.7, 2026-12-07). S3 notifications cover 6 event types, no lifecycle events |
 
 | Azure, OCI, Alibaba (checked 2026-12-19) | Key facts |
 |---|---|

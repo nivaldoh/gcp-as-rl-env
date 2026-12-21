@@ -36,8 +36,9 @@ bq-0001/
                            # [verifier] environment_mode = "separate"; pin images by digest
                            # [[verifier.collect]] service = "bigquery": quiesce + copy state before the artifact pull
   environment/docker-compose.yaml   # main: agent image (python, google-cloud-bigquery, bq) + fake ADC
-                                    # bigquery: proxy + emulator sidecar on a copy of golden.db;
-                                    # its /data volume is never mounted in main
+                                    # proxy: our proxy sidecar, the only service main reaches
+                                    # bigquery: emulator sidecar on a copy of golden.db in its own
+                                    # filesystem (TB forbids compose volumes), so main never sees it
   tests/Dockerfile         # verifier image: emulator binary + core graders
   tests/test.sh            # starts its own emulator on the artifact copy, runs core.grade, writes the reward
   solution/solve.sh        # oracle; CI asserts oracle = 1 and no-op = 0
@@ -48,7 +49,8 @@ bq-0001/
 - Harbor collects that artifact straight from the sidecar (`service = "bigquery"`; [artifact docs](https://docs.harborframework.com/tasks/artifacts)), so the state file never enters the agent's container. Sidecar artifacts need a compose-capable sandbox.
 - goccy keeps the file in rollback-journal mode (no WAL), so a copy taken while the emulator is idle holds all committed state (checked 2026-12-19).
 - Backends running in memory (floci-gcp's default storage mode) have no file to collect: use a persistent mode, or a `[[verifier.collect]]` hook in the sidecar that dumps state through the APIs into an artifact before the emulator stops.
-- **Single-container variant:** the emulator and its state file share the agent's container, against [checklist item 7](design-checklist.md#integrity-and-isolation). Either run the agent as its own user (`[agent] user`) with the emulator's files unreadable to it and the emulator accepting only the proxy, or run the agent loop outside the container ([options](runtime-and-isolation.md#env-rl-on-agent-substrate)). Collect the state file as a `main` artifact.
+- Postgres and Valkey sidecars: hand off with `pg_dump -Fc`, or Valkey `SAVE` plus `dump.rdb`, in a `[[verifier.collect]]` hook (cost unmeasured). Memorystore returns `NOPERM` for `SAVE`, so the live grader reads through the API. For pooled resets, clone Postgres from a template database (`CREATE DATABASE … TEMPLATE golden` fails while any session is connected to `golden`; pgtestdb claims ~20 ms), and restart Valkey from a golden RDB, since `FLUSHALL` leaves functions, cached scripts, ACL users, `CONFIG SET` changes and search indexes (2026-12-21).
+- **Single-container variant:** the emulator and its state file share the agent's container, against [checklist item 7](design-checklist.md#integrity-and-isolation). Either run the agent as its own user (`[agent] user`) with the emulator's files unreadable to it and the emulator accepting only the proxy, or run the agent loop outside the container ([options](runtime-and-isolation.md#env-rl-on-agent-substrate)). Collect the state file as a `main` artifact. v1 ships compose only ([README Q18](../../README.md#defaults-to-confirm-before-building-m2)).
 - **Untested:** the whole hand-off, in both variants, especially on DinD providers.
 - **Fallback (development only):** shared verification, with `test.sh` querying the sidecar over the network. `harbor lint` warns about it, and Terminal-Bench 2's shared grading was defeated on every task ([terminal-bench.md](terminal-bench.md#reward-hacking-incidents-and-fixes)).
 

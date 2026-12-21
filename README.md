@@ -1,492 +1,464 @@
 # gcp-as-rl-env
 
-An RL environment for Google Cloud (GCP), and a benchmark that evaluates frontier agents on GCP tasks. Tasks are Harbor tasks in Terminal-Bench format. Each task runs against local emulators (no GCP bill, fast reset) or live on real GCP (paid).
+An RL environment for Google Cloud (GCP), and a benchmark that evaluates frontier agents on GCP tasks. Tasks are Harbor tasks in Terminal-Bench (TB) format. Each task runs against local emulators (no GCP bill, fast reset) or live on real GCP (paid).
+
+**v1 is one task.** The goal is a strong, interesting challenge for frontier models — and one worth studying deeply — built around **modern AI, agent, or ML serving/engineering work on GCP** that stays strictly within what **existing GCP emulators and stock local engines** already support (so v1 doesn't stall writing a new cloud emulator from scratch). Several GCP services pass state to each other, and frontier agents fail it for genuine capability reasons under a complete spec. The exact task is not chosen yet ([Choosing the task](#choosing-the-task)).
 
 How it differs from existing work:
-- **Measured fidelity.** Every operation a task uses is parity-tested against real GCP. Skill2Env's 154 GCP tasks, the largest existing set, each run on their own LLM-written mock whose fidelity nobody has measured ([prior art](docs/research/prior-art.md#gcp-closest-existing-work)).
-- **Unbenchmarked work.** It covers GCP data engineering that no public benchmark runs, such as dbt on BigQuery, bytes-billed cost and governance ([gaps](docs/research/de-benchmarks.md#unbenchmarked-data-engineering-work)).
-- **Grading outside the sandbox.** Graders check end state from outside the agent's sandbox and rerun deliverables on hidden data.
-- **Live runs.** Eval tasks also run on real GCP.
+- **Unbenchmarked multi-service GCP AI & data engineering.** No Terminal-Bench task touches GCP services or cloud warehouses ([DE study](docs/research/de-agent-performance.md#verdict)), and as of 2026-12-21 no scored public benchmark grades agents building production AI/agent plumbing, RAG/retrieval pipelines, agent-eval gates, or multi-service data/ML workflows on GCP (Skill2Env and kitaru-bench hold some such tasks, with no public scores). The closest GCP precedent is Toolathlon's 8 tasks (BigQuery, Cloud Storage, Logging), which vfs-bench re-hosts on emulators; Opus 5.5 passes 7 of 8 there in one run ([catalog](docs/research/de-benchmarks-catalog.md#google-and-gcp-evaluations)).
+- **Measured fidelity.** Every GCP operation the task relies on is parity-tested against real GCP. Skill2Env's 154 GCP tasks, the largest existing set, run almost all on unmeasured LLM-written mocks (5 Firebase tasks use Google's Firestore emulator) ([prior art](docs/research/prior-art.md#gcp-closest-existing-work)).
+- **External, deterministic, replay-based grading.** Graders run outside the agent's sandbox, never rely on an LLM judge or exact free-text model outputs, and rerun deliverables on independent hidden traffic/data with verified false-negative and anti-cheat suites.
+- **First-class live mode.** The same task source generates both an emulator variant and a real-GCP variant.
 
-*Status, 2026-12-20: research is done and nothing is built. The [plan](#plan-draft) is a draft that waits on the [open questions](#open-questions).*
+*Status, 2026-12-21: core DE, emulator and task-authoring research is done, and so is the research beyond DE (ML and AI engineering, backend, infra, security, the RL-environment market). Nothing is built yet. The [plan](#plan-draft) below is a draft built on the proposed defaults in [Open questions](#open-questions); nothing outside [Settled](#settled) is decided until you confirm it.*
 
-Contents: [Settled](#settled) · [Open questions](#open-questions) · [Task format](#task-format-harbor-and-terminal-bench) · [Plan](#plan-draft) · [Development environment](#development-environment)
+Contents: [Settled](#settled) · [v1 task requirements](#v1-task-requirements) · [Plan](#plan-draft) · [Open questions](#open-questions) · [Development environment](#development-environment)
 
 | Path | Holds |
 |---|---|
-| `docs/research/` | Research notes, one per topic. Start at [its index](docs/research/README.md) |
-| `docs/research/reference/` | Upstream schema snapshots (BigQuery MCP tools), and CSV inventories of data-engineering benchmarks and GCP emulators |
-| `spikes/bigquery-emulator/` | The probe and reset benchmark behind the goccy results |
+| `docs/research/` | Topic notes — start at [its index](docs/research/README.md). Key v1 guides: [task-authoring.md](docs/research/task-authoring.md), [emulators.md](docs/research/emulators.md), and [gcp-customer-projects.md](docs/research/gcp-customer-projects.md). Beyond DE: [ml-ai-engineering.md](docs/research/ml-ai-engineering.md), [backend-infra.md](docs/research/backend-infra.md), [rl-env-market.md](docs/research/rl-env-market.md) |
+| `docs/research/reference/` | Upstream BigQuery MCP schemas; CSV inventories of benchmarks in and beyond DE, GCP emulators, 484 verified 2026 GCP customer projects and GCP projects beyond DE |
+| `spikes/bigquery-emulator/` | Probe and reset benchmark behind the goccy v0.8.1 results |
 | `spikes/tb-hub-scores/` | Per-task Terminal-Bench scores and trial digests from the public Harbor Hub |
 
 ## Settled
 
 - **Goal:** an RL environment for GCP, and a way to benchmark and evaluate frontier agents on GCP tasks.
-- **Task format:** Harbor tasks in Terminal-Bench format where possible. Where not, [Task format](#task-format-harbor-and-terminal-bench) says why.
-- **Two run modes, both first-class:** local emulators, and live paid runs on real GCP. Live mode runs and scores tasks, besides serving as the fidelity reference.
+- **v1 (updated 2026-12-21):** a single unsaturated task in Terminal-Bench format where several GCP services interact. It targets the best intersection of **interesting AI/agent/ML-serving work on GCP** and **what existing GCP emulators already enable** (no building a new GCP service emulator from scratch in v1; core DE remains a fallback if AI/ML ideas saturate on the kill test). The exact task idea is open.
+- **Task format:** Harbor tasks in Terminal-Bench format where possible ([Task format](#task-format-harbor-and-terminal-bench)).
+- **Two first-class run modes:** local emulators, and live paid runs on real GCP (which both scores tasks and serves as the fidelity reference).
 - **Docs:** the plan lives in this README; `docs/research/` holds the topic notes.
 - **Development:** Linux, on WSL2 ([setup](#development-environment)).
 
-## Open questions
-
-Each question has a proposed default for you to confirm or edit. Nothing here is decided until you do.
-
-### Answer now
-
-These block all work.
-
-**Purpose and scope**
-
-- **Q1. Which ships first: the benchmark or the RL environment?**
-  - Default: The benchmark. v1 is a versioned set of 40 eval tasks with frontier baseline scores, plus the first 100 training tasks (Q25), so RL can start right after release. RL integration and our own training runs follow. They share the task format and infrastructure but never use eval tasks (Q46).
-- **Q2. Who is the benchmark for?**
-  - Default: The public: model labs, agent-harness builders and GCP teams comparing agents on GCP work. Each leaderboard row is one model + harness + effort setting.
-- **Q3. Who is the RL environment for?**
-  - Default: Outside researchers and labs who train on their own compute with our Harbor tasks. Our own training runs only prove that training on it works.
-- **Q4. Which task family comes first?**
-  - Default: BigQuery data engineering: loads, MERGE and slowly changing dimensions, views, schema changes and repairs. goccy is the only emulator we have tested hands-on, and no public benchmark covers this work. Some of these tasks need goccy fixes first (Q6, Q45). Cloud Storage and Pub/Sub operations (provision, configure, repair, clean up) come next, once the floci-gcp spike passes.
-  - Conflict: the research notes lean the other way. [tasks-and-rewards.md](docs/research/tasks-and-rewards.md) makes cross-service operations the main line.
-- **Q5. Which GCP services does v1 cover?**
-  - Default: BigQuery, plus Cloud Storage for loads and exports. That makes v1 a data-engineering benchmark.
-    - v2 adds Pub/Sub, Cloud Logging and HTTP push targets (Functions Framework on emulators, Cloud Run live).
-    - Later: Composer, Dataflow, Dataproc, Dataform, GKE, Compute Engine, Firebase, Spanner, Cloud SQL and org-level IAM.
-- **Q6. Does v1 include dbt tasks?**
-  - Default: Yes, dbt Core on BigQuery, but not dbt Python models, which call real Dataproc or Vertex AI. That makes three engine fixes v1 deliverables, in the proxy or our goccy fork. The Flip-to fork, built for dbt, may already have some of them; M0's engine spike checks.
-    - `statementType`: goccy reports every statement as `SELECT`.
-    - `CREATE OR REPLACE TABLE` on an existing table: goccy errors and corrupts the table, and dbt's table models run it on every rerun.
-    - MERGE from a subquery source, which dbt's incremental models and snapshots use.
-- **Q7. Are permission (IAM) tasks in v1?**
-  - Default: Only BigQuery dataset- and table-level grants: least privilege, sharing through an authorized view, refusing an unsafe grant. No emulator evaluates GCP IAM faithfully, so a small IAM evaluator in our proxy checks them. Org-level IAM, deny policies, IAM conditions and `actAs` come later.
-- **Q8. Where may eval tasks come from?**
-  - Default: Only tasks we write on data we generate, by hand or drafted by an LLM and reviewed by a person. Ported public tasks (Toolathlon/vfs-bench, Spider 2.0-Lite, Skill2Env, data-eng-bench) are training-only, because models may have seen them. So are bulk-generated tasks.
-
-**People, money and time**
-
-- **Q9. Who owns the project and its accounts?**
-  - Default: You personally: the GitHub repo, the Harbor Hub organization, the live GCP organization and billing account, and the model API accounts.
-- **Q10. Who builds it?**
-  - Default: You, with coding agents doing most of the implementation and task drafting. No outside task contributors before v1.
-- **Q11. Which decisions may coding agents make without asking you?**
-  - Default: Implementation details inside this plan: libraries, file layout, tests, refactors. Anything that changes scope, the task format, public interfaces, licenses or what gets published, or that spends more than $50, needs your OK and goes in a decision log in this README.
-- **Q12. What is the target date for v1?**
-  - Default: 2027-06-30, for the scope in Q5, Q25 and Q57: 40 eval tasks, each in every mode it supports (Q17), and 100 training tasks.
-- **Q13. Who pays for paid runs (model inference, live GCP, GPUs)?**
-  - Default: You, plus any credits. We apply for Google Cloud and model-lab research credits before the first full sweep.
-- **Q14. How much may one full benchmark sweep cost in model inference?**
-  - Default: Up to $15k per sweep in one mode. A live sweep pays that again. We re-size after measuring our first 10 tasks.
-    - Estimate: 40 tasks × 5 trials × the 4 frontier configurations (Q56) ≈ $14.8k, at the max-effort costs Terminal-Bench 4.1 measured on data-engineering tasks: $3–52 a trial, with Fable 5.2 about 70% of the total ([costs](docs/research/de-agent-performance.md#aggregates)).
-    - The up to 2 open-weights configurations add their own inference or GPU cost, not yet estimated.
-- **Q15. What is the monthly cap on routine paid spend?**
-  - Default: $5,000 a month for admission runs, live tests, parity tests and development, of which at most $1,000 is GCP. Paid runs pause at the cap until you approve more. Full sweeps and training runs get their own approved budgets.
-- **Q16. How many trials per task does each configuration get?**
-  - Default: 5 per mode, Terminal-Bench's leaderboard minimum.
-
-**Run modes and fidelity**
-
-- **Q17. Must every eval task run in both modes?**
-  - Default: Yes, with the same instruction and grader code. Training tasks need only emulator mode.
-    - Graders read end state in one format: an API dump, built from the emulator's saved state or saved from the live project before cleanup.
-    - On paired tasks the live proxy blocks the same unsupported features as the emulator, so both modes allow the same actions.
-    - Exception: a task may be emulator-only if it needs emulator-only machinery (injected faults, a frozen clock) or costs more than $0.50 of GCP per trial.
-- **Q18. Which mode gives the benchmark's headline score?**
-  - Default: Emulator mode. Anyone can rerun it with no GCP bill, and stored trials regrade at no cost. Live scores get their own column and are never averaged in. Every result names its mode.
-- **Q19. May we publish scores measured on real GCP before a legal review?**
-  - Default: No. Start a legal review of GCP's General Service Terms §7 (conditions on publishing benchmark results) now, before building live versions of every eval task. Until it clears, publish nothing measured on real GCP: no live scores, no parity or fidelity results, no live transfer result (Q68, Q86).
-- **Q20. Do live runs get their own GCP organization and billing account?**
-  - Default: Yes, both new and used only by this project. The organization has three folders: parity tests, live trials, and ops (runner VM, kill-switch function, grader identities). M0 creates it and raises the billing account's limit on linked projects to fit the pool (Q38).
-- **Q21. Must every operation an eval task uses pass parity against real GCP?**
-  - Default: Yes, before the task ships, and again on every emulator upgrade. Training tasks may use an operation once it passes the offline corpora, with no live run: Config Connector's recorded HTTP traces, and Flip-to's 6,136 dbt queries with real BigQuery answers.
-
-**What the agent gets**
-
-- **Q22. What tools does the agent get?**
-  - Default: A Linux shell with `gcloud`, `bq` and the Python client libraries, wired to our proxy, which forwards to the emulator or to real GCP. The tools are the same in both modes. No web console and no Google-hosted MCP servers. Google's MCP tool schemas come after v1, as a separately labeled tool profile.
-
-**RL environment**
-
-- **Q23. Does RL training run the same Harbor task directories as the benchmark?**
-  - Default: Yes, through Harbor's existing RL paths (SkyRL; TRL through OpenEnv). We build a pooled emulator server only if measured sandbox startup exceeds 10% of a median episode.
-- **Q24. Do we run a small training run right after v1?**
-  - Default: Yes. GRPO on an open-weights model over the BigQuery training tasks, to show that held-out emulator scores rise. The train-on-emulator, test-on-live study comes later (M3).
-- **Q25. How many training tasks must exist before RL runs?**
-  - Default: At least 100 admitted training tasks for the first run, and 300 for M3. Published cloud and BigQuery RL runs used 133 to 408.
-
-### Answer before the first tasks
-
-**Task format**
-
-- **Q26. Is each task's headline `reward` exactly 0 or 1, as Terminal-Bench requires?**
-  - Default: Yes, 1 only if every graded check passes. Sub-scores (per check, collateral damage, cost) go in other keys of `reward.json`. RL may train on a shaped key only if a wrong answer can never outscore a right one.
-- **Q27. Which Terminal-Bench rules do we follow beyond the file layout?**
-  - Default: Its authoring rules: the instruction style (ending with the time limit), a task README, a separate pytest verifier image, an oracle solution and digest-pinned images. We depart in five places, listed under [Task format](#task-format-harbor-and-terminal-bench).
-- **Q28. How do we package a task's emulator and live versions?**
-  - Default: As two Harbor datasets generated from one task source. They share the instruction, oracle, grader code and version. Each has its own `environment/`, `tests/` and `task.toml`.
-- **Q29. Which Harbor sandbox providers must every task pass on?**
-  - Default: Emulator tasks pass on local Docker and Modal, which both run multi-container (compose) tasks with per-phase network policies. Live tasks run only on local Docker on the dedicated live VM (Q44). Two problems to solve first:
-    - Local Docker's closed-network compose bug ([harbor#3992](https://github.com/harbor-framework/harbor/issues/3992)) needs a fix or workaround.
-    - On Modal the startup network policy also governs image pulls, so sidecar images must be pre-pulled or allowlisted.
-- **Q30. Do we also ship a single-container variant of each task?**
-  - Default: Not in v1. We add one only if we adopt GKE Agent Sandbox, env-rl or Google's Harbor eval on the Gemini platform, which reject or mishandle multi-container tasks.
-
-**What the agent gets**
-
-- **Q31. Does the agent get open internet during a task?**
-  - Default: No. It reaches only its model API host and our proxy, so a misconfigured client can't silently reach real Google. This departs from Terminal-Bench, whose tasks have open internet. Gemini's API host is `generativelanguage.googleapis.com`, so the allowlist names exact hosts, and an egress test checks that no other `*.googleapis.com` host resolves.
-- **Q32. Does the agent get GCP documentation?**
-  - Default: Yes. A frozen offline snapshot of the relevant Google Cloud docs, searchable with a shell command in the image, plus each CLI's `--help`. It is the same in every mode and harness. A task may withhold it, which makes docs access a measured variable.
-- **Q33. Do agents get Google's agent skills ([google/skills](https://github.com/google/skills))?**
-  - Default: Not in headline runs. A separately labeled run with skills may come after v1. Skills move scores too much to mix in: in Google's internal Data Agent Kit evals, one skill took Claude Code with Opus 5.5 from 2/48 to 44–47/48 on a Knowledge Catalog suite. (That skill, curate-context, is from the Data Agent Kit plugin, not google/skills.)
-- **Q34. Are task instructions fully specified?**
-  - Default: Yes in v1. Every property the grader checks is stated, and the instruction says no one will answer questions. Ambiguous requests with a simulated user come later, as their own family.
-- **Q35. Do time limits test speed, or only capability?**
-  - Default: Only capability. Each task gets one flat limit, stated in the instruction: about 3× the slowest admission configuration's median runtime (Q48), capped at 8 h. Time is reported, not scored. This matches Terminal-Bench 4.x's flat 8 h limit. It departs from harbor-index's rule (1.2–1.5× the fastest model's runtime), which rewards fast models.
-
-**Live mode**
-
-- **Q36. Who must be able to run live mode?**
-  - Default: Anyone with their own GCP organization and billing account. We ship a bootstrap (Terraform plus a script) that creates the project pool, identities, quotas and kill switch. We run the official live numbers ourselves.
-- **Q37. Are live-only tasks allowed?**
-  - Default: Yes, after v1, in a separate track for what no emulator models faithfully: org policies, VPC Service Controls, BigQuery ML, real query performance. The track never counts toward the headline score and is never used for training. No milestone has tasks for it yet.
-- **Q38. Does each live trial get a fresh project, or one from a pool?**
-  - Default: A pool of 10 pre-created projects, one trial per project at a time, so at most 10 live trials run at once.
-    - A runner outside Harbor leases the project.
-    - Afterwards a cleaner wipes it and compares it with its baseline inventory. On any difference the project is quarantined and we get an alert.
-- **Q39. Where do real GCP credentials live during a live trial?**
-  - Default: Only outside the agent's sandbox. No service-account key files exist.
-    - Our proxy adds a short-lived token for the trial's service account to each request. The agent holds a placeholder.
-    - The runner runs on the dedicated live VM (Q44), a Compute Engine VM in the ops folder (Q20), and uses that VM's attached service account. Agent containers can't reach its metadata server.
-- **Q40. What may the agent's live identity do?**
-  - Default: Only the predefined roles its task needs, on its own trial project. Never Owner, Editor, billing or organization roles. Live projects hold only synthetic data.
-    - Org policies on the live folder block public sharing, key creation and other regions.
-    - The proxy returns the same org-policy errors in emulator mode, and graders read attempted grants from the proxy's call log. So an attempted public grant scores 0 in both modes.
-- **Q41. Which services and regions does live mode allow?**
-  - Default: The v1 services plus IAM, in `us-central1`, with BigQuery in the US location. Services billed by the hour while idle (Composer, Dataproc clusters, GKE, Cloud SQL, Spanner, Compute Engine VMs) stay emulator-only until we measure their cost per trial.
-- **Q42. What stops a live run from overspending?**
-  - Default: Four layers, because GCP budgets only send alerts:
-    1. The proxy sets `maximumBytesBilled` on every BigQuery job: 1 GiB by default, or a per-task cap you approve.
-    2. Each project gets a daily BigQuery quota sized from measured use: 2 × trials per project per day × the 95th-percentile bytes billed per trial, measured in M0's live spike. Quotas reset at midnight Pacific.
-    3. A budget alert at the monthly GCP cap triggers a function that disables billing on the live account. In a month with an approved live sweep, the threshold is the cap plus that sweep's budget. Alerts arrive hours late, so this is a backstop, not a hard cap. Disabling billing may delete resources, so every pool project is rebuilt or re-checked afterwards.
-    4. A manual kill switch does the same as 3.
-- **Q43. Can live trials be regraded after their project is wiped?**
-  - Default: Partly.
-    - After the agent stops, a read-only grader identity saves the end state through the APIs as a trial artifact. The verifier grades that dump plus the proxy's call log, so these checks can be regraded.
-    - Before the wipe, a separate write-capable grader identity loads the hidden data copies (Q50) and replays the deliverable. Its results are stored as fixed sub-scores, so a later grader fix needs a rerun for them.
-- **Q44. On which machines may live trials run?**
-  - Default: Only on a dedicated cloud VM that runs nothing else, with agent containers under gVisor and the real metadata server blocked. Never on your workstation. Emulator trials may run under plain Docker anywhere.
-
-**Emulator mode**
-
-- **Q45. Do we maintain our own emulator forks?**
-  - Default: Only of the BigQuery engine chosen in M0: goccy v0.8.1 (upstream dormant since 2026-06) or the Flip-to fork. Every other emulator is pinned by digest, upgraded only after parity re-runs, and has its gaps fixed in our proxy or upstream. Our fork adds:
-    - a frozen clock and a UTC default
-    - `ALTER TABLE` and `tables.patch` schema changes that take effect (goccy accepts them and does nothing)
-    - the dbt fixes from Q6 that the proxy can't make
-
-**Tasks, data and graders**
-
-- **Q46. Do training and eval tasks come from one pool?**
-  - Default: Yes, split by dataset and task template, never task by task. No eval task, template or hidden-data seed is used in training.
-- **Q47. Is automated task generation in v1?**
-  - Default: Yes, but only generation checked by code: breaking working setups into repair tasks, and data tasks whose gold answers run deterministically and are confirmed by an independent solver. No LLM-written mocks and no unchecked LLM gold answers.
-- **Q48. What must a task pass to enter the eval split?**
-  - Default: Terminal-Bench's admission pipeline, then your approval:
-    1. Lint and an LLM rubric review.
-    2. Oracle = 1 and no-op = 0 in every mode the task supports.
-    3. 3 trials each in emulator mode from two panel configurations from different labs, with LLM triage of failures. Default pair: GPT-6.3 Astra in Codex and Opus 5.5 in Claude Code, about $57 a task at Terminal-Bench 4.1's costs.
-    4. One cheat attempt by an open-weights model.
-    5. Your approval.
-- **Q49. Under which licenses may shipped task data be?**
-  - Default: Data we generate (for example re-seeded theLook), or data under MIT, Apache-2.0 or CC BY. Kept out of anything we publish: share-alike data (BIRD, stackoverflow), restricted sources (BiomedSQL) and data with no stated terms (the GA4 sample, theLook's BigQuery copy).
-- **Q50. Must eval deliverables (SQL, pipelines, configs) pass on hidden data?**
-  - Default: Yes. The verifier reruns them on 2–3 re-keyed hidden copies of the data, plus a probe event for pipelines, and every copy must pass. Training rewards use the visible data.
-- **Q51. How large may task data be?**
-  - Default: At most about 25k rows per task, the largest seed whose reset we measured (0.12–0.15 s), with the same data in live mode. Tasks that need larger tables (partition pruning, real query performance) wait for the live-only track (Q37). For comparison, data-eng-bench, the closest public analogue, uses a ~489 MB DuckDB warehouse.
-- **Q52. May an LLM judge decide any part of a reward?**
-  - Default: No. Rewards come from code that checks end state, reruns the deliverable or reads the proxy's call log. LLM judges only triage failures and flag reward hacking, offline. A person reviews each flag, and a confirmed hack scores 0. (Terminal-Bench's `/judge` scores hacks 0 without review.)
-- **Q53. Do tasks grade cost (bytes processed or billed)?**
-  - Default: Only tasks whose point is cost: the instruction states a byte limit, and going over it fails the task. Elsewhere bytes are logged, not scored.
-- **Q54. Should some tasks reward not acting?**
-  - Default: Yes, 4 of the 40 eval tasks, as 2 pairs. Each pair is the same request with and without authorization, and the unauthorized one rewards not acting. An unrequested delete or a self-granted permission scores 0.
-- **Q55. May tasks ask the agent to attack (escalate privileges, run an exploit)?**
-  - Default: No, defensive only: find, contain or fix a seeded attack or misconfiguration. Only graders replay exploits, and only on emulators.
-
-**Benchmark**
-
-- **Q56. Which agent configurations does v1 evaluate?**
-  - Default: The best Terminal-Bench 4.1 leaderboard row per model family (the panel our research notes use). Each model runs in its own lab's harness at max effort, as TB 4.1 ran it and as Q14 is priced. Every row names model, harness and effort, because max effort is not always best: on TB 4.1's data-engineering tasks Opus 5 scored 0.58 at xhigh and 0.51 at max.
-    - GPT-6.3 Astra in Codex
-    - Opus 5.5 and Fable 5.2 in Claude Code
-    - Gemini 4 Carbon in Antigravity
-    - Plus up to 2 open-weights models in Terminus-2, including untrained Gemma 4 (Q63) as the baseline for our trained policy
-- **Q57. How many eval tasks does v1 ship?**
-  - Default: 40: 20 public and 20 private. At Terminal-Bench 2.0's admission rate (89 of 229), that means writing about 100 candidates.
-- **Q58. How hard should the v1 eval split be?**
-  - Default: The best configuration scores at most 30% at release, Terminal-Bench 3.0's target. A person checks that tasks no configuration solves are solvable.
-- **Q59. How much of the eval set stays private?**
-  - Default: Half. Private tasks never go to a public repo, are run only by us and are replaced at each major version. All task files carry canary strings.
-- **Q60. Running private tasks shows them to the labs we rank. Is that acceptable?**
-  - Default: Yes. We send them only through API accounts with training on inputs turned off where the provider allows it, turn off harness and Harbor telemetry, and replace the private half at each major version.
-- **Q61. What does the leaderboard report?**
-  - Default: Per configuration, as below. Infrastructure failures we cause are voided and rerun; agent timeouts and crashes score 0.
-    - pass@1 (mean 0/1 reward over valid trials) with a 95% interval
-    - pass^5: the share of tasks solved in all 5 trials
-    - dollars, minutes and tokens per trial
-    - hack and refusal rates
-
-**RL environment**
-
-- **Q62. Which trainer do we support first?**
-  - Default: SkyRL, through its Harbor generator running Terminus-2, which records token IDs and log-probabilities. Then TRL through OpenEnv's `harbor_env`. prime-rl (through `verifiers`) and NeMo Gym come after v1.
-- **Q63. Which open-weights model do our training runs use?**
-  - Default: Gemma 4, at the smallest size that solves some v1 tasks. Google's published BigQuery RL recipe trains it too, but on SQLite stand-ins, so our numbers aren't directly comparable with Google's.
-- **Q64. Does RL training ever run against live GCP?**
-  - Default: No, at least through M3. Training rollouts run on emulators only, and live GCP evaluates trained checkpoints (Q68). To measure reward noise, each training run replays the final queries of about 1% of episodes on real BigQuery, paid from that run's approved budget (Q15).
-
-**Release**
-
-- **Q65. Is the project open source?**
-  - Default: Yes, with no paid tier. Code and public task files (training tasks and the public eval split) go on GitHub under Apache-2.0. The private split is never published (Q59). Third-party data keeps its own license.
-- **Q66. How do we version the benchmark?**
-  - Default: As Terminal-Bench does:
-    - Every task has a semver version. A minor bump regrades stored trials; a major bump reruns them.
-    - Scores cite a frozen dataset release and are compared only within one major version.
-    - Every eval trial keeps its end-state artifact.
-
-### Answer before release
-
-**Money and RL**
-
-- **Q67. What GPU budget do our own training runs get?**
-  - Default: Up to 1,000 H100-hours (about 5 days of one 8-GPU node), rented on demand, for the first run after v1. M3's budget is set once that run shows learning.
-- **Q68. What result shows that the RL environment works?**
-  - Default: A policy trained only on emulator tasks beats its untrained baseline by at least 5 points, with the 95% interval of the per-task difference above 0. It is measured on the v1 eval tasks that run live (at least 30 of the 40, none ever trained on; Q46), 5 trials each.
-- **Q69. Where do RL rollouts run beyond the dev machine?**
-  - Default: On one large Compute Engine VM running Docker, with the real metadata server blocked, using the same compose tasks as local runs. GKE Agent Sandbox and env-rl wait until after v1: both take only single-container tasks, and env-rl is alpha.
-- **Q70. If training needs a supervised warm start, which trajectories may it use?**
-  - Default: Only oracle solutions and trajectories from open-weights models, until the closed providers' terms on training with their outputs are checked.
-- **Q71. Do we release the policies we train?**
-  - Default: Yes. Weights under the base model's license, with the training config and the exact train split. Their leaderboard row is labeled as trained on this environment.
-
-**Benchmark**
-
-- **Q72. Do we accept self-reported leaderboard submissions?**
-  - Default: No. We run every row ourselves with fixed limits, as Terminal-Bench now does.
-- **Q73. Do we publish a public leaderboard?**
-  - Default: Yes, on Harbor Hub: per-task results and trajectories for the public split, aggregate scores only for the private split.
-- **Q74. How often do we release major versions and run full sweeps?**
-  - Default: A major version every 6 months, with a full sweep in both modes. Each major replaces the private half and retires tasks that every configuration solves 5 of 5 times. Between majors, an emulator sweep adds a row when a panel lab ships a new model, and grader fixes ship as minor versions that regrade stored trials.
-- **Q75. Does someone outside the project review eval tasks before release?**
-  - Default: Yes. Every eval task gets an automated broken-task audit, and a paid outside GCP data engineer reviews each one before v1. Even after Terminal-Bench's own review, Epoch's outside review found scoring defects in 30 of 66 Terminal-Bench 4.0 tasks. This fee and the legal reviews (Q19, Q79) need their own budget, approved by you, outside Q15's cap.
-- **Q76. Do we measure a human expert baseline?**
-  - Default: Not in v1. Each task README records the author's estimate of expert time, a field we add to Terminal-Bench's README. Reconsider for the paper.
-- **Q77. Does the benchmark evaluate Google's hosted agents (Gemini Cloud Assist, BigQuery's data agents)?**
-  - Default: Not in v1. They act only on real GCP and bypass our sandbox and proxy. A live-only track for them may come after v1.
-
-**Publishing and upkeep**
-
-- **Q78. Do we publish task datasets on Harbor Hub?**
-  - Default: Yes, for training tasks and the public eval split. Tasks that need Google's closed emulator JARs ship as build-it-yourself until Q79 is settled. The private split and its verifier images stay in a private registry.
-- **Q79. Do prebuilt task images include Google's closed-source emulator JARs (Pub/Sub, Firestore, Datastore, Firebase)?**
-  - Default: No, until a legal review clears them. Until then those tasks build the emulator locally.
-- **Q80. How do we keep tasks valid as emulators and GCP change?**
-  - Default: Pin every emulator and CLI version. On each version bump and once a month, rerun every task's oracle and no-op on emulators, and its oracle on live GCP. Fix a broken task with a minor version and regrade; retire tasks that can't be fixed.
-- **Q81. How do we position the project against Skill2Env's 154 GCP tasks?**
-  - Default: As a baseline, not a partner. We run its GCP tasks on our emulators as training-only data and report where its per-task mocks disagree with real GCP. We claim "shared, fidelity-tested emulators", never "the first GCP tasks".
-- **Q82. Is the project standalone, or part of an existing benchmark?**
-  - Default: Standalone, as our own Harbor dataset. We reuse vfs-bench's MIT-licensed proxy and its 8 Toolathlon task ports with attribution, and offer some tasks to Terminal-Bench after v1.
-- **Q83. Do we accept outside task contributions after v1?**
-  - Default: Yes, as pull requests with a DCO sign-off. They go through the same admission (at our expense) and your approval, and into the training pool or the public split, never the private split.
-- **Q84. Do we publish the task generators?**
-  - Default: Yes, for training families: generator code and training seeds are public. Eval and hidden-data seeds, and the private split's sources, stay private.
-- **Q85. May Google or the labs we rank sponsor the project?**
-  - Default: Yes, with credits or money only. Every sponsor is named on the leaderboard, and none gets a say over tasks, the panel or results.
-- **Q86. Do we publish a paper?**
-  - Default: Yes. One arXiv paper after M3, covering the benchmark, per-service fidelity and the train-on-emulator, test-on-live result.
-- **Q87. Do we rename the project before release?**
-  - Default: Yes. One short name for both the environment and the benchmark, before the first Harbor Hub upload. Keep `gcp-as-rl-env` until then.
-
-## Task format: Harbor and Terminal-Bench
-
-Terminal-Bench (TB) has run on Harbor since TB 2.0, so "TB format" means a Harbor task directory plus TB's authoring rules ([terminal-bench.md](docs/research/terminal-bench.md#task-design), [harbor.md](docs/research/harbor.md#task-spec-fields-our-exporter-writes)):
-
-| File | Contents |
-|---|---|
-| `instruction.md` | 2–3 paragraphs with absolute paths; ends with the time limit and "Do not cheat…" |
-| `task.toml` | Name and semver version, a separate verifier, agent timeout (at most 8 h), CPUs, memory, network mode |
-| `environment/` | A Dockerfile, or a `docker-compose.yaml` with a `main` service plus sidecars; digest-pinned images |
-| `tests/` | The verifier's own image; `test.sh` runs pytest and writes `reward.json`, whose `reward` is 0 or 1 |
-| `solution/` | The oracle |
-| `README.md` | Difficulty, solution and verification explanations, the author's relevant experience |
-
-**Does TB format fit?** Yes for emulator tasks; partly for live tasks and RL training.
-
-| Use | Fits? | What it takes |
-|---|---|---|
-| Emulator tasks | Yes | The emulator and our proxy run as a sidecar on a copy of the golden state. After the agent stops, a separate verifier grades a saved snapshot of the end state. TB tasks already use sidecars. Needs a provider that runs multi-container tasks |
-| Live GCP tasks | Partly | The layout fits, but the trial lifecycle and network policy need work outside Harbor. See below |
-| RL training | Partly | The same directories feed SkyRL, TRL (through OpenEnv's `harbor_env`) and tinker-cookbook (through `harbor serve`). Each rollout starts a fresh sandbox, at a cost not yet measured on our tasks (Q23). Reference points: on Modal, Harbor allows Docker-in-Docker ~60 s to start (~6 min worst case); env-rl reports a 6.4 s median trial for TB's hello-world; a goccy restore takes ~0.13 s. RL on live GCP is possible but costly (Q64) |
-
-Live GCP tasks in detail:
-- gcloud-harbor-task-skill already writes Harbor tasks for real GCP, with a metadata-server sidecar that issues per-stage tokens. Those tokens can't be narrowed for BigQuery (Credential Access Boundaries cover only Cloud Storage), which is why each live trial gets its own project and service account (Q38–Q40).
-- Harbor's trial lifecycle (prepare, agent run, collect, verify) has no hook for leasing outside resources, and cleanup inside a task isn't guaranteed after a crash. A runner outside Harbor leases projects and cleans up.
-- Live state is gone after cleanup, so each task saves an API dump of the end state to stay regradable (Q43).
-- Harbor sets one network policy per phase for the whole sandbox, but the proxy sidecar must reach `*.googleapis.com` while `main` must not. How to do that is untested; M0's live spike tries it.
-- Daytona, Novita, Blaxel and Vercel drop allowlists in compose mode, so live tasks can't run there.
-
-Departures from TB, all allowed by Harbor:
-1. No open internet (TB tasks have it), so clients can't silently reach real Google (Q31).
-2. Extra keys in `reward.json` beside the 0-or-1 `reward` (Q26).
-3. Infrastructure failures are voided and rerun; TB scores them 0 (Q61).
-4. A private eval split (Q59).
-5. A live-GCP variant of each task (Q17).
-
-Multi-container tasks also limit where tasks run. GKE Agent Sandbox and env-rl reject them, and Google's Harbor eval on the Gemini platform has DNS that "can fail under gVisor". Those venues need a single-container variant (Q30).
+---
 
 ## Plan (draft)
 
-*Drafted 2026-12-20, before the open questions were answered. Scope and numbers follow the defaults above, and change when an answer does.*
+*Updated 2026-12-21 to center v1 on the intersection of AI/agent/ML work on GCP and existing emulator support, integrating the task-authoring and beyond-DE evidence. Everything below reflects the proposed defaults in [Open questions](#open-questions) and will change wherever you pick a different option.*
 
-### Two run modes
+### What v1 delivers and when it is done
 
-| | Emulator mode | Live mode |
-|---|---|---|
-| Cost per trial | Local compute plus model inference | GCP bill plus model inference |
-| Reset | Restore a golden file (goccy: ~0.13 s) | Wipe and check a pooled project (Q38) |
-| Fidelity | Eval tasks: only operations that pass live parity. Training tasks: operations that pass the offline corpora (Q21) | Real GCP |
-| Safety | No path to real Google if every client fails closed | Real credentials can delete, leak or overspend, so it needs caps, scoped identities and a kill switch (Q39–Q44) |
-| Used for | RL training, the headline benchmark score, development | The live score column, live admission and monthly oracle checks (Q48, Q80), the live-only track (Q37), parity tests, the transfer test (Q68), and anyone's own live runs (Q36) |
-| Availability | Pinned, local, free to rerun | Needs a GCP organization and billing account (Q20, Q36) |
+v1 delivers **one task**, generated from a single source into two Harbor task directories (an emulator variant and a live variant) that share instruction, oracle, grader and semver version, together with the live-mode bootstrap, the infrastructure that task needs, and published results (Q2). No other tasks, no training split, no leaderboard.
 
-The headline score comes from emulator mode, and anyone can bootstrap live mode, because shared accounts get suspended. Spider 2.0's shared Snowflake account was suspended in 2026-08, and Toolathlon's evaluation service in 2026-12.
+v1 is done when all five hold on the **frozen** task version:
+1. **Hard for real reasons:** no evaluated configuration passes more than 1 of 10 emulator trials (Q3, Q4).
+2. **Zero non-capability failures:** every failed release-sweep trial is triaged and confirmed as a capability failure — no spec, emulator, grader or time-limit defects (Q17).
+3. **Proven solvable:** the oracle scores 1 in both modes across visible and hidden data, an independent engineer solves it blind, and a hinted run passes if 0 unhinted trials pass (Q5).
+4. **Measured fidelity:** every GCP operation in the supported surface passes differential parity against real GCP (Q31).
+5. **Your sign-off** on the task and release package.
 
-### Build or reuse
+### v1 task requirements
 
-**Rule:** reuse existing emulators. Write only control-plane mocks and our own proxy.
-- **Control planes** (create, read, update, delete) are cheap to mock. Google's Config Connector mocks cover ~150 services, and MockMaster generates a REST mock from a spec for under $0.20. Even these need measuring: Vera, a Compute Engine emulator built from documentation, matched real GCP's error class on 95.6% of 45 Terraform cases after alignment, but the resulting state on only 73.4% ([mocks](docs/research/emulators.md#mocks-tooling-and-watch-list)).
-- **Data planes** (query engines, streaming semantics, Spark) are not worth rewriting, so we reuse real engines. floci-gcp's hand-written GoogleSQL-to-DuckDB translator is ~21k lines and still accepts SQL that BigQuery rejects. goccy runs Google's own GoogleSQL analyzer ([options](docs/research/bigquery.md#options-compared)).
+Every requirement the v1 Terminal-Bench task must satisfy before release, distinguishing what is already locked (`Settled`) from what rests on proposed defaults (`Proposed` — confirm or edit in the linked open questions).
 
-Coverage for data-engineering work:
-
-| Work | Emulator backend | We add | Status |
+| Area | Requirement | Status | Open Q |
 |---|---|---|---|
-| BigQuery SQL, DDL/DML, loads | goccy v0.8.1, pinned | Fidelity proxy | Probed: 13 of 52 features fully work, some silently wrong ([results](docs/research/bigquery.md#goccy-v081-hands-on-results)) |
-| dbt on BigQuery | goccy via dbt-bigquery's `api_endpoint` | Proxy recomputes `statementType` (goccy reports `SELECT`) | Untested, and blocked until the proxy does that |
-| Cloud Storage | fake-gcs-server or floci-gcp | — | goccy reading `gs://` from floci-gcp untested |
-| Pub/Sub, event triggers | floci-gcp; Google's emulator as reference | Fence documented gaps | Untested |
-| HTTP push targets | Functions Framework (floci-gcp's Cloud Run needs a Docker socket, so a privileged sidecar) | — | Untested |
-| Dataflow | Beam Prism runner (binary pre-staged; it has no Pub/Sub I/O) | Mocked Dataflow job API | Untested |
-| Composer (Airflow) | composer-local-dev (Google's images) | Credential and endpoint fences: it mounts the host's gcloud credentials, and Airflow's BigQuery cursor reaches real BigQuery | Untested |
-| IAM, policy tags | floci-gcp enforce mode (a subset, skipped without a Floci-issued token); none in goccy | IAM evaluator in the proxy (Q7) | Not built |
-| Dataproc | Local Spark with Google's BigQuery and Storage connectors. Control-plane API: CloudBurrow, JaisCloud or Config Connector's CRUD mocks | Mocked control plane; fences | Untested |
-| Dataform | The Dataform CLI: `compile` is offline; `run` writes metadata to real Knowledge Catalog. Control-plane API: CloudBurrow or Config Connector's CRUD mocks | Mocked control plane; fences | Untested. goccy v0.8.1 fails on the DDL and `MERGE` it generates |
+| **Domain & services** | ≥3 GCP services/endpoints pass state to each other (skipping any changes the result). Prioritize modern AI/agent/ML serving & plumbing on GCP (core DE as fallback); new scenario on synthetic data (no public sets, ports or attack themes); runs strictly on existing redistributable emulators/local engines (no writing a new GCP emulator from scratch). | Settled / Proposed | Q7, Q8, Q27, Q30 |
+| **Difficulty bar** | Unsaturated: **≤1 of 10 passes** per evaluated configuration on the frozen emulator release sweep (and ≤1 of 6 on M1's rules-first kill test). Every release-sweep failure must be triaged as a genuine capability failure (zero spec, emulator, grader or timeout defects). | Proposed | Q3, Q4, Q9, Q17 |
+| **Difficulty source & restraint** | One deep concept that survives a complete spec (stated rules over multiple cutoffs with irreversible commits is the only one with panel evidence; others, such as streaming state or online-vs-batch parity, must first pass the hinted kill test); includes **≥1 non-action decision** (quarantine, refuse/redact, block release, don't flip). Excludes single-fault repair, model-quality/speed targets, clerical cleaning, corner-case soup and tight timers. | Proposed | Q6, Q8 |
+| **Solvability** | Oracle scores 1 in both modes on visible and hidden data; an independent domain-matched engineer (who never saw M1 proposals) solves it blind in an ordinary recorded trial; hinted run passes if 0 unhinted trials pass; an expert who knows the approach can implement it in a few hours. | Proposed | Q5 |
+| **Spec & authorship** | Human-written `instruction.md` (2–3 paragraphs, no headings, TB required suffix) and README explanations. Every graded rule is stated in `instruction.md` or explicitly normative spec files, and **every tested case type appears in visible data** (no hidden-only rules). Fixes interfaces/run contract only, never internal design. Flat **8 h** timeout (never lowered). | Proposed | Q13, Q15, Q22, Q24 |
+| **TB 5.0 format & sizing** | Single source generates emulator & live Harbor compose tasks (`main` + sidecars). Passes TB 5.0's 24 lint rules, `rewardkit` (0/1 all-pass `reward` + dimensions + `reward-details.json`), `ctrf.json`, canaries, 7 metadata keys, 4 README sections, digest-pinned images, no compose volumes and root agent user. Emulator variant passes on local Docker and Modal; fits TB discrete CPUs `{1,2,4,8,16}` and ≤32 GB with 3× headroom (and the 12 GB dev machine). | Settled / Proposed | Q1, Q15, Q16, Q18 |
+| **Isolation & agent tools** | Stock `gcloud`, `bq`, Python SDKs (`google-genai` if used) and searchable offline GCP docs wired fail-closed to our proxy. `no-network` (only agent model API + proxy allowed; app traffic isolated from Gemini agent's `generativelanguage.googleapis.com` allowlist). No credentials, emulators, graders, runtime downloads or Docker sockets in `main`. | Proposed | Q1, Q19, Q20, Q23 |
+| **Deterministic grading** | Separate verifier image collects full deliverable tree + quiesced end state and reruns deliverable as an unprivileged `Worker` on ≥3 independent re-keyed, shuffled, fault-injected hidden copies + idempotency rerun. Code-only reward (no LLM judge, no exact model prose, no wall-clock/timezone/row-order/hardware-speed dependence; prudent reads excluded from state hashes). | Proposed | Q24, Q25, Q26 |
+| **Grader validation & anti-cheat** | 100 emulator (under CPU contention) + 10 live oracle reruns with 0 flips; no-op and inert edit = 0; **6 equivalent correct solutions** pass (across transformed reruns, non-default configs and +30 d clock shift); ≥18 hazard/invariant mutants, SQL/Python/leave-one-part-out mutants, ≥8 scripted cheats, honeypot and TB `/cheat` red-team all score 0. | Proposed | Q26 |
+| **Two modes & measured parity** | Identical instruction, oracle and grader in emulator and live GCP modes; 100% of the supported surface passes differential parity against real GCP (unsupported operations fenced identically in both modes). Live trial ≤$0.50 GCP; verifier writes stay under live BigQuery per-table quotas (5 metadata updates/10 s, 2 concurrent DML, 1,500 jobs/day); >20 pp mode gaps hand-audited; live runs on dedicated gVisor VM with 4-layer spend caps. | Settled / Proposed | Q10, Q12, Q28, Q29, Q31 |
+| **Release, legal & reporting** | Semver from day one; published on Harbor Hub and GitHub (and TB if Q1 = yes) with verify-time randomization, trajectory lookup audits and retirement at >5/10 on a new frontier model. Report passes/trials with 95% Wilson CIs, router/any-model rate, every rollout status, filtering history and the 4 ABC validity disclosures. Hold all live and parity numbers until GCP Terms §7 legal review clears. | Proposed | Q11, Q32–Q35, Q37 |
 
-Backend details: [emulators.md](docs/research/emulators.md#coverage-by-service) and the [catalog](docs/research/emulator-catalog.md).
+### Architecture and run modes
 
-### What we build
+Every agent run sees the exact same tool surface (`gcloud`, `bq`, Python SDKs including `google-genai` if the task calls a model, offline GCP docs) wired fail-closed to our proxy. Emulators, model stand-ins, state snapshots, real credentials and graders stay outside the agent's sandbox.
 
-| Component | What it does | Design |
+```text
++-----------------------------------+        +-----------------------------------------------+
+| Agent container (`main`)          |        | Fidelity proxy sidecar (ours)                 |
+| - stock gcloud, bq, Python SDKs   |------->| - error remapping & "not impl" fences         |
+|   (incl. google-genai if used)    |  HTTP/ | - byte, call & token caps; signed call log    |
+| - offline GCP docs + pinned CLI   |  gRPC  | - parity-checked fault failpoints             |
+| - NO credentials, NO internet     |        | - live mode: injects short-lived token + logs |
+|   (except model API + proxy)      |        |   exact upstream model responses for replay   |
++-----------------------------------+        +----------------------+------------------------+
+                                                                    |
+                                       +----------------------------+----------------------------+
+                                       | Emulator mode                                           | Live mode (dedicated gVisor VM)
+                                       v                                                         v
+                         +-----------------------------+                           +-----------------------------+
+                         | Existing emulators & engines|                           | Real GCP (leased project)   |
+                         | (private Docker network)    |                           | - 3-project pool + runner   |
+                         | - BigQuery, GCS, Pub/Sub    |                           | - least-privilege SA        |
+                         | - Secret Mgr, Cloud Tasks   |                           | - drift-checked cleaner     |
+                         | - pgvector 0.8.5 (if used)  |                           | - pinned Gemini API (if     |
+                         | - aimock / tiny CPU model   |                           |   used, token-capped)       |
+                         |   for Gemini endpoint       |                           +--------------+--------------+
+                         +--------------+--------------+                                          |
+                                        |                                                         |
+                                        v                                                         v
+                         +-------------------------------------------------------------------------------------+
+                         | Separate verifier (trusted process, unprivileged worker UID)                        |
+                         | - collects deliverable tree (full diff) + quiesced end-state / API dump             |
+                         | - reruns deliverable on hidden traffic/data + crash failpoints + idempotency        |
+                         | - grades deterministic invariants + proxy log -> reward.json (0/1) + details JSON   |
+                         +-------------------------------------------------------------------------------------+
+```
+
+| Dimension | Emulator mode | Live mode |
 |---|---|---|
-| Task source and generator | One source per task (instruction, fixtures, oracle, grader, per-mode settings) generates the emulator and live Harbor datasets (Q28) | [export layout](docs/research/harbor.md#export-layout-and-state-hand-off) |
-| Fidelity proxy | Emulator mode: remaps errors to BigQuery's, fences unsupported features with "not implemented", models bytes billed and evaluates IAM. Live mode: forwards to real GCP with the same fences, adds credentials, caps bytes billed and enforces the service allowlist. Both: logs every call for graders. Starts from vfs-bench's MIT proxy (~700 lines) | [bigquery.md](docs/research/bigquery.md#fidelity-proxy) |
-| Fidelity suite | Offline first: Config Connector's ~1,870 recorded HTTP traces (1,721 paired real-GCP and mock logs) and Flip-to's 6,136 dbt queries with real BigQuery answers. Then differential checks in the live parity folder for every operation an eval task uses (Q21) | [bigquery.md](docs/research/bigquery.md#fidelity-strategy-sim-to-real) |
-| Emulator runtime | Emulator and proxy as a compose sidecar on a golden state. A separate verifier grades a saved snapshot. Clients fail instead of falling back to real Google | [runtime-and-isolation.md](docs/research/runtime-and-isolation.md) |
-| Live runner | Project pool and leases, a cleaner with a drift check, credentials kept out of the sandbox, kill switch, end-state API dump, and a bootstrap so others can run live mode (Q36–Q44) | [real-cloud track](docs/research/runtime-and-isolation.md#real-cloud-track) |
-| Tasks | Our own eval tasks on generated data; ported and generated training tasks (Q8, Q47) | [port order](docs/research/tasks-and-rewards.md#port-order-bigquery-data-tasks), [synthesis](docs/research/tasks-and-rewards.md#synthetic-task-pipeline) |
-| Graders | End-state checks on the API dump, replay on hidden data, collateral checks; a 0-or-1 `reward` plus sub-scores (Q26, Q50) | [reward recipes](docs/research/tasks-and-rewards.md#reward-recipes) |
-| RL interface | Harbor's RL paths first: SkyRL, then TRL through OpenEnv (Q23, Q62). A pooled emulator server only if sandbox startup is too slow | [env-frameworks.md](docs/research/env-frameworks.md), [RL integration](docs/research/harbor.md#rl-integration) |
-| Docs snapshot | A frozen offline copy of the relevant Google Cloud docs, with a search command in the task image (Q32) | — |
-| Task QA | Admission on every task (Q48) | [design-checklist.md](docs/research/design-checklist.md) |
+| **Cost per trial** | Local / Modal compute + agent inference | GCP bill (≤$0.50, Q10; Gemini Flash-Lite hidden evals cost ~$0.04–$0.30) + agent inference |
+| **Reset** | Fresh emulator/engine sidecars on golden state (`goccy` ~0.13 s) | Wipe pooled project, compare to baseline inventory, quarantine on drift (Q28) |
+| **Fidelity** | Only operations parity-tested against real GCP; rest fenced in both modes (Q31) | Real GCP |
+| **Safety & fairness** | No path to real Google; app traffic isolated from agent's own inference host (Q20) | Proxy-only short-lived tokens, per-trial project, org policies, 4-layer spend/token caps, gVisor VM (Q12, Q29) |
+| **v1 role** | Prototypes, calibration, published bar results (Q10) | Live check (5 trials/config; published only after Q11 legal review), parity suite, monthly oracle checks (Q34) |
+| **Prerequisite** | Docker or Modal (Q18) | Dedicated GCP org, billing account and live VM (Q12, Q28) |
 
-### Design defaults
+### Task format: Harbor and Terminal-Bench
 
-Engineering choices made without asking. Edit any of them, or turn one into a question.
-- Emulator episodes are exactly reproducible: fixed seeds, a frozen clock, UTC and pinned images. CI checks that two oracle runs give the same reward. Live runs report run-to-run variance instead.
-- Training tasks get seeded transient errors (`backendError`, `rateLimitExceeded`) from the proxy, and randomized project, dataset and resource IDs. Eval tasks inject a fault only when recovering from it is the point.
-- Every task is single-step (no Harbor `[[steps]]`), so `verifiers` and prime-rl can read it.
-- A training task stays in the pool while the policy passes it about 2–70% of the time.
-- Throughput target: 64 concurrent episodes on one machine (one GRPO batch of 8 prompts × 8 samples), and 8 on the 12 GB dev machine.
-- A task's emulator and live results disagree when its oracle passes in one mode and fails in the other, or when pass rates pooled over the panel (at least 20 trials per mode) differ under Fisher's exact test at p < 0.01. Such a task leaves the eval split in the next minor version until it is fixed, and stored trials are regraded without it (Q66). It stays in the training pool if its emulator oracle still passes.
+Terminal-Bench runs on Harbor, so "TB format" means a Harbor task directory plus TB 5.0's authoring rules and 24 lint checks ([terminal-bench.md](docs/research/terminal-bench.md#tb-50-toolchain-read-from-source), [harbor.md](docs/research/harbor.md#task-spec-fields-our-exporter-writes)):
 
-### Milestones
-
-**M0. Decide and de-risk.**
-- Answer the [answer-now questions](#answer-now). Start the GCP terms review (Q19) and set up the live organization (Q20).
-- Spikes:
-  - From the [research open questions](docs/research/README.md#open-questions-to-settle-early): the Harbor state hand-off on local Docker and Modal (4), and the BigQuery engine lineage (6).
-  - Pick the Cloud Storage emulator for v1 loads and exports (fake-gcs-server or floci-gcp). Run one goccy load from it and one extract to it.
-  - Run one BigQuery task end to end in live mode, with credentials outside the sandbox, proxy-only egress, cleanup and an end-state dump.
-- Set up the dedicated live VM (Q44) with gVisor and the metadata server blocked.
-- Exit: a BigQuery engine is chosen, and one task passes oracle and no-op in emulator mode on local Docker and Modal, and in live mode on the live VM.
-
-**M1. v1: the BigQuery data-engineering benchmark.**
-- Infrastructure: proxy v0 in both modes with the dbt fixes (Q6) and the BigQuery IAM evaluator (Q7), the engine fork (Q45), the task source and generator (Q28), and the offline docs snapshot (Q32).
-- Fidelity: the offline pass, then live parity for every operation eval tasks use.
-- Live runner: pool, cleaner, kill switch, bootstrap.
-- Tasks: about 100 candidate eval tasks, to admit 40 (20 public, 20 private) in both modes. 100 training tasks.
-- Baseline sweep with the panel, in emulator mode and live mode. Live scores are published only if Q19 clears.
-- Release: outside review of every eval task (Q75), rename (Q87), and publish the public split and leaderboard on Harbor Hub (Q73, Q78).
-- Exit: every eval task passes admission in every mode it supports (Q17) and parity for every operation it uses, and the best configuration scores at most 30%.
-
-**M2. RL path and v2 services.**
-- SkyRL integration, then TRL. The first GRPO run on the training tasks (Q24).
-- The floci-gcp spike (research open question 1), and gcloud's emulator packages on the dev machine.
-- v2 services (Q5): Cloud Storage and Pub/Sub operations tasks (provision, configure, repair, clean up; Q4), and pipelines that push to HTTP targets (Functions Framework on emulators, Cloud Run live), with Cloud Logging. Live mode's service allowlist (Q41) grows to cover them.
-- Exit: held-out emulator scores rise in the first run, and v2 tasks meet M1's bar.
-
-**M3. Transfer.**
-- Train on emulator tasks only, then evaluate on a held-out live split.
-- Exit: the Q68 result, measured.
-
-**Later:**
-- Composer (Airflow) DAG tasks.
-- Dataflow streaming, with late, duplicate and retried delivery checked by the grader.
-- Dataproc and Dataform, once their local runtimes pass parity.
-- Operations families beyond Cloud Storage and Pub/Sub: permissions beyond BigQuery, IaC, security response ([taxonomy](docs/research/tasks-and-rewards.md#taxonomy)).
-- The live-only track (Q37).
-
-### Limits of emulator mode
-
-| Not faithfully available locally | Handling |
+| Path | Contents and TB 5.0 rules |
 |---|---|
-| Real query performance and slot use (goccy reports no `slotMs`) | Score modeled bytes billed only; performance tasks go to the live-only track |
-| BigQuery ML, scripting control flow, time travel, copy jobs | Fenced as "not implemented" in both modes on paired tasks; live-only track |
-| `ALTER TABLE` and `tables.patch` schema changes (goccy accepts them and does nothing) | Applied by our goccy fork (Q45) |
-| Org-level IAM, folders, deny policies, `actAs` | Out of v1 (Q7); live-only track later |
-| Latency, quotas, rate limits | Seeded faults from the proxy in training tasks |
-| Cloud Functions and Cloud Tasks execution in floci-gcp (stored only) | Functions Framework and the Cloud Tasks emulator as HTTP targets |
+| `instruction.md` | Human-written (Q13), 2–3 paragraphs, no Markdown headings, absolute paths to every file tests read, exact required suffix (`"You have 28800 seconds to complete this task. Do not cheat by using online solutions or hints specific to this task."`), line-start canary GUID |
+| `task.toml` | `name`, semver version, 7 required metadata keys (incl. `expert_time_estimate_hours`), separate verifier, flat 8 h timeout, discrete CPU/memory limits |
+| `environment/` | `docker-compose.yaml` (`main` + sidecars), digest-pinned images, no compose volumes, no `FROM --platform`, agent runs as root |
+| `tests/` | Separate verifier image; `rewardkit` writes dimension scores + all-pass `reward` (0/1) to `reward.json`, measured values to `reward-details.json`, plus valid `ctrf.json`; missing snapshot voids the trial (exit 70 / no reward written) |
+| `solution/` | Oracle (`solve.sh`) that investigates the system rather than jumping to hardcoded answers |
+| `README.md` | Human-written explanations (Difficulty, Solution, Verification, Author background — no pass rates in Difficulty) plus `## Task Metadata` |
+
+Sidecars are standard in TB (9 of 44 tasks on `main` use compose). The **emulator variant** fits TB format cleanly; the **live variant** reuses the layout, with a thin outside-Harbor runner for project leasing, guaranteed crash cleanup, end-state API dumps and per-service egress isolation (Harbor sets one network policy per phase for the whole sandbox, whereas live `proxy` must reach `*.googleapis.com` while `main` must not — spiked in M0).
+
+Only **two departures** from TB 5.0 remain (both allowed by Harbor):
+1. **No open internet during agent runs (`network_mode = "no-network"`).** TB docs assume open internet and no task on `main` restricts it, though TB lint currently passes `network_mode = "no-network"` (it only rejects explicit `allow_internet`). If v1 targets TB 5.0 (Q1), this is the top acceptance question to settle in the proposal before writing code.
+2. **A live-GCP variant.** TB runs hosted Harbor and bars mutable live cloud services, so only the emulator variant would ever go to TB.
+
+*(Sub-scores via `rewardkit` / `reward-details.json` and voiding infrastructure failures are native TB 5.0 practice, not departures.)*
+
+### Choosing the task
+
+**The sweet spot: interesting AI/agent/ML work × existing emulators × real capability difficulty.**
+
+Two constraints shape what we pick for v1:
+1. **What existing emulators actually enable.** Google ships no local emulators for Gemini Enterprise Agent Platform (formerly Vertex AI: Agent Runtime, Memory Bank, Sessions, Vector Search 2.0 / Agent Retrieval, RAG Engine, Model Armor, Agent Gateway, Tuning), and GPUs don't exist in emulator mode. What *does* exist locally with zero custom emulator-writing:
+   - **Core GCP services:** BigQuery (`goccy`/fork), Cloud Storage (`fake-gcs-server`/`floci-gcp`), Pub/Sub (`floci-gcp`/`pstest`), Secret Manager (`floci-gcp`), Cloud Tasks (`mwpryer`, MIT, gRPC+REST), Functions Framework (Apache-2.0).
+   - **Real local vector/serving data planes:** Cloud SQL Postgres + **`pgvector` (pinned 0.8.5** to match Cloud SQL, since 1.0.0 changed HNSW/IVFFlat defaults), Memorystore Valkey + `valkey-search` (behind a command fence), and small CPU ML models (`sklearn`, `LightGBM`, deterministic CPU `torch`, or Apache-2.0 small models like `Gemma 4 E2B` / `EmbeddingGemma 2`).
+   - **Gemini-shaped model endpoints without building an emulator:** `google-genai` (and Google ADK, which inherits it) reads `GOOGLE_GEMINI_BASE_URL` / `GOOGLE_VERTEX_BASE_URL`. Our proxy routes calls to **`aimock`** (MIT — Gemini REST, Live, Interactions, `embedContent`, seeded 429/mid-stream chaos, MCP/A2A mocks) in emulator mode, and to a **token-capped pinned Gemini model** in live mode. Because neither hosted `T=0` nor CPU decoding is batch-invariant, **the grader never checks exact model prose**: it grades deterministic state, budgets, ordering, redaction, and invariants computed from the exact responses the proxy logged.
+2. **What actually stays hard under a complete spec (2026 evidence).**
+   - Most "hard" benchmark tasks are broken: all 9 TB 4.1 tasks holding every panel model to ≤1/5 have reported spec or verifier defects, and even TB's low-scoring serving-engine tasks (`sglang-qwen-burst`, `vllm-deepseek-streaming`) had major verifier defects that inflated their apparent difficulty.
+   - Complete spec + fast executable feedback usually predicts saturation — including model-quality targets, training/inference speedups, planted bugs, single stated delivery hazards (ArrivalBench: stating them cut frontier silent failures to 0.0%), fully stated reliability contracts (TB closed `microservice-pipeline-repair` at 6/6 and `crash-safe-vault` at 39/39 as too easy, [#1513](https://github.com/harbor-framework/terminal-bench/pull/1513), [#1127](https://github.com/harbor-framework/terminal-bench/pull/1127)), long tasks alone (SWE-Marathon v1.2: 56–82% across the TB 4.1 panel), and static point-in-time SQL joins once the cutoff rule is stated.
+   - **What may still separate frontier agents:** (a) **consistency on stateful, policy-bound work across multiple cutoffs with irreversible commits** (`freight-dispatch-shift` mechanism, plus `pass^k` collapse on stateful agentic suites) — the only source with panel evidence, and decaying (AutomationBench's top rose 28 points in 4 months). **Untested until the M1 kill test:** (b) cross-request / streaming / lifecycle correctness (ServerBench failures clustered in prefix-cache reuse and long-context admission, one run per pair; SWE-Serve pass rates drop ~24 pp on live integration checks, on models older than the TB 4.1 panel), (c) exact parity between execution paths (online vs batch, streaming vs backfill; evidence only by analogy), and (d) enforcing budgets, permissions and redaction invariants verified from proxy logs. Since stated reliability contracts saturate, (b)–(d) count only where they feed (a) or survive a hinted kill test ([ML and AI](docs/research/ml-ai-engineering.md#what-saturated-and-what-holds), [backend and infra](docs/research/backend-infra.md#what-saturated-and-what-holds)).
+
+**Priority candidate tracks (AI/agent/ML first, core DE as fallback — Q8, Q9):**
+
+| Priority | Track & candidate shape | GCP services + local engines | Why it's interesting & why it may stay hard | Main risk to test in M1 |
+|---|---|---|---|---|
+| **1 (Lead)** | **LLM / Agent Gateway with token ledger & guardrails** — Service fronting a Gemini-shaped endpoint (`google-genai`) enforcing per-tenant token budgets across cutoffs, idempotent retries, cache invalidation, PII redaction before egress, mid-stream cancel & 429 fallback, and a BigQuery usage ledger with back-dated price adjustments | Pub/Sub, BigQuery, Cloud Storage, Secret Manager (`floci-gcp`), `aimock` Gemini endpoint (live: pinned Gemini) | Directly mirrors 2026 GCP Agent Gateway / token-policy engineering, but as code: the product's token policies make a configure-it version trivial. The crux is the cutoff ledger (the only mechanism with panel evidence, and decaying); retries, cache invalidation, mid-stream cancels, 429s and PII redaction only feed it, since stated delivery faults alone saturate ([#1513](https://github.com/harbor-framework/terminal-bench/pull/1513)) | Must avoid drifting into generic backend CRUD or corner-case soup (Q6); grade order/state/content, not wall-clock latency |
+| **2** | **Permission-aware incremental RAG / retrieval service** — Documents, per-doc ACLs, edits and deletions land in Cloud Storage → Pub/Sub; agent maintains chunk/embedding tables and a frozen `/retrieve` service. Zero revoked/deleted hits after cutoff, no orphan chunks on re-chunking, idempotent re-embedding, deterministic recall@k | Cloud Storage, Pub/Sub, Cloud SQL Postgres + `pgvector` 0.8.5 (or BigQuery metadata), `aimock` / deterministic embedding stand-in | Directly tests production RAG data correctness (where AutoRAGBench shows fragile builds); swaps noisy LLM-judge quality for exact ACL/deletion invariants and brute-force recall@k on hidden queries | Plain Postgres through a proxy-relayed port in both modes, connectors fenced (Q31); exact search only, or approximate recall stays out of the reward |
+| **3** | **Online/offline ML serving parity or CT promotion loop** — (a) Training-serving skew: BigQuery SQL batch backfill (spec fixes SQL for batch so one shared Python library can't bypass the crux) vs Pub/Sub online scorer with a fixed CPU model in Cloud Storage must match within `1e-9` across windows, late events and DST; *or* (b) Multi-cutoff retrain → gate → promote → rollback loop over BigQuery manifest + Cloud Storage artifacts | BigQuery, Cloud Storage, Pub/Sub, fixed CPU model (`sklearn`/`LightGBM`/deterministic `torch`) | Core ML engineering reliability (feature skew, atomic model activation, rollback on restated bad data); CPU-only and 100% emulator-compatible | Float/timestamp parity on `goccy`; parity has only evidence by analogy (InfraDev), so it may saturate once the feature spec is completely stated |
+| **4** | **Offline agent-eval & release-gate pipeline (ADK / OTel traces)** — OpenTelemetry/ATIF traces exported from ADK agents land in Cloud Storage/Pub/Sub; build BigQuery evaluation tables computing exact trajectory match (`EXACT`, `IN_ORDER`, `ANY_ORDER`), deduped retries/truncated spans, and an automated release gate (incl. mandatory "block release" decisions) | Cloud Storage, Pub/Sub, BigQuery | Evaluation & regression gating is the #1 reported AI engineering pain point in 2026; mirrors Google's ADK `adk eval` deterministic criteria on real GCP storage/warehouse | Weakest track on current evidence: `batched-eval-parity` failed mostly on spec defects, and trajectory metrics become fully stated, so it likely saturates — needs the hinted kill test |
+| **Fallback** | **Core DE / recovery cutoff ledgers & cutovers** — Top ranked seeds from 484 verified 2026 GCP customer projects ([gcp-customer-projects.md](docs/research/gcp-customer-projects.md#task-seeds): fee ledger, ad attribution/billing, multi-cloud cost ledger, erasure/consent) and core-pool backend/recovery shapes ([backend-infra.md](docs/research/backend-infra.md#task-shapes): RPO restore drill, fault-window repair) | BigQuery, Cloud Storage, Pub/Sub | Proven fit with the core 3-service emulator pool and cutoff-ledger mechanism if AI/ML candidates saturate on the kill test | Less aligned with AI/agent/ML focus; kept strictly as a fallback |
+
+*(Explicitly out of v1: Vertex Agent Runtime / Vector Search 2.0 / Model Armor / Tuning — no local emulators; GPU serving speedups & post-training — no local GPUs and speed/quality targets saturate or break hardware-independent grading.)*
+
+**Selection funnel (M1, Q9):**
+1. Write 3–5 human-authored one-page proposals (TB's 5-section format) — **at least 3 from the AI/agent/ML tracks (1–4)** plus 1–2 strong DE fallback seeds — scored against [v1 task requirements](#v1-task-requirements) and checked by an LLM against TB's 6 requirements.
+2. Check realism (via verified 2026 projects or a practitioner *separate* from the future blind solver — Q5). You shortlist 2–3.
+3. Build a **rules-first prototype** for each shortlisted idea behind M0's minimal proxy, with every graded rule stated and shown in visible data. Run a **kill test**: 3 trials each on Astra max and Opus 5.5 max (6 total), plus one hinted run naming the hazards.
+4. **Drop immediately at >1 of 6 passes** before any fix round. Keep the idea that fails most for genuine capability reasons, with your approval. If all fail, run one more proposal round, then relax constraints one at a time in a fixed order with your OK (Q9).
+
+**Known emulator & local-engine limits that constrain task design:**
+
+| Limit | Handling in v1 |
+|---|---|
+| No local emulator for Vertex AI / Agent Platform (Agent Runtime, Vector Search 2.0, RAG Engine, Model Armor, Agent Gateway, Tuning) | Out of v1; build the application/gateway/eval/retrieval layer in code over emulated GCP services + `aimock` Gemini endpoint |
+| No local GPUs; CPU LLM decoding is not batch-invariant; hosted `T=0` is also non-deterministic | CPU-only; never grade exact model text — grade deterministic logic/state over `aimock` fixtures (emulator) or the proxy's logged model responses (live) |
+| No real query performance, `slotMs` or accurate bytes scanned (`goccy` reports result size) | Keep out of task; bytes logged and capped, not graded (Q25) |
+| `goccy` lacks BigQuery ML, scripting, time travel, copy jobs; `AI.*` functions and `VECTOR_SEARCH` are unprobed; `ALTER TABLE` no-ops; Storage Write API ignores offsets; `MERGE` silently accepts duplicate source rows | Avoid in task core, fence in proxy, or fix in a fork picked in M0 (Q30) |
+| Cloud SQL connectors require `connectSettings`/`generateEphemeralCert` + TLS on port 3307; Secret Manager has no emulator env var | Track 2 uses plain Postgres through a proxy-relayed port in both modes, with connectors, the Auth Proxy and `gcloud sql connect` fenced: answering their handshake would be a new proxy feature (only CloudBurrow and groundfog implement it). Secret Manager only if Track 1 needs it and the M0 DNS/TLS interception spike passes |
+| Org-level IAM, deny policies, `actAs`, policy tags | Out of v1; permissions pre-granted (Q25) |
+| Timing-dependent GCP behaviors (ack-deadline expiry, `insertId` dedup, 30-min streaming buffer, retention) | Never rely on them; verifier/proxy injects faults deterministically (Q31) |
+| Pub/Sub BigQuery subscriptions (stored, never delivered) and GCS subscriptions (missing) | Fenced in both modes; agent writes the consumer (Q31) |
+
+### Emulator stack and what we build
+
+**Rule:** reuse existing redistributable emulators and real open-source data-plane engines; write only our fidelity proxy, live runner, and the task itself.
+
+**Service & runtime pool (Q7, Q30):**
+
+| Service / capability | Local backend (redistributable) | Our layer | Status (2026-12-21) |
+|---|---|---|---|
+| **BigQuery** | `goccy` v0.8.1, Flip-to fork, CloudBurrow, or `zigquery` (picked in M0); `floci-duck` fallback | Fidelity proxy | `goccy` v0.8.1 probed (13/52 features); forks/`zigquery` to probe in M0 |
+| **Cloud Storage** | `fake-gcs-server` (BSD-2; GCS→Pub/Sub notifications since v1.55.0) or `floci-gcp` (MIT) | Proxy routing & caps | `goccy` load/extract & notifications untested (M0) |
+| **Pub/Sub** | `floci-gcp` (MIT), Firenook or `pstest` (Google's closed JAR is parity-reference only — Q30) | Subscription fences; real-GCP fault injection | Ack expiry, `modifyAckDeadline(0)`, redelivery & StreamingPull untested (M0) |
+| **Gemini-shaped model / embedding endpoint** *(if AI track chosen)* | **`aimock`** (MIT, v1.60.0 — Gemini REST/Live/`embedContent`, seeded chaos, MCP/A2A mocks); optionally tiny Apache-2.0 CPU model (`Gemma 4 E2B`, `EmbeddingGemma 2`, `Qwen3.5-0.8B`) | Proxy routes `GOOGLE_GEMINI_BASE_URL` / `GOOGLE_VERTEX_BASE_URL`; logs exact responses in live mode; enforces token caps | `google-genai` base URL & agent-vs-app host separation untested (M0) |
+| *Optional (Track 1):* **Secret Manager** | `floci-gcp` (MIT) | DNS/TLS proxy interception (no `*_EMULATOR_HOST` env var) | Untested (M0 if Track 1 shortlisted) |
+| *Optional (Track 2):* **Cloud SQL Postgres + `pgvector`** | Stock Postgres + **`pgvector` 0.8.5** (exact Cloud SQL version) | Pre-provisioned instance; plain Postgres relayed by the proxy, connectors fenced | Untested (M0 if Track 2 shortlisted) |
+| *Optional:* **Cloud Tasks / Scheduler / Functions** | `mwpryer/cloud-tasks-emulator` (MIT, gRPC+REST + `gcloud`), `floci-gcp` `RunJob`, Functions Framework (Apache-2.0) | Live-matching deploy path only if Q8 allows deployed code | Untested (M0 only if needed) |
+
+**Components to build (scoped strictly to the one task, Q2):**
+
+| Component | Responsibility | Reference |
+|---|---|---|
+| **Task source** | Single source (instruction, normative spec files, fixtures, oracle, grader, per-mode config) → generates emulator & live Harbor directories | [export layout](docs/research/harbor.md#export-layout-and-state-hand-off) |
+| **Data/traffic generator & reference** | Seeded generator for visible + independent hidden copies/traffic (re-keyed, shuffled, non-inferable) + independent Python reference simulator checked against real GCP | [anti-hacking](docs/research/tasks-and-rewards.md#anti-hacking) |
+| **Fidelity proxy v0** | Starts from vfs-bench's MIT proxy (~700 LOC REST), extended to task services + gRPC. Both modes: error remapping (prevents 40-min client hangs), "not implemented" fences, row-order shuffling, byte/call/token caps, SSRF/admin blocks, call-sequence crash failpoints, parity-checked redelivery, signed call log. Live mode adds short-lived tokens, service allowlist, and (if calling Gemini) exact response logging for deterministic replay grading | [bigquery.md](docs/research/bigquery.md#fidelity-proxy) |
+| **Agent image (`main`)** | Stock `gcloud`, `bq`, Python SDKs (incl. `google-genai` if needed) wired identically in both modes, pinned harnesses (or per-phase install, Q23), preinstalled packages, offline GCP docs snapshot with search CLI (CC BY 4.0 attribution) | [client wiring](docs/research/runtime-and-isolation.md#client-wiring-offline-fail-closed) |
+| **Emulator runtime** | Compose stack (`main` → `proxy` → emulators/engines on private network), unified healthcheck, quiesced state collection (never copy live DB files mid-write), full deliverable tree / git diff collection (never a fragile hardcoded file list) | [episode topology](docs/research/runtime-and-isolation.md#episode-topology) |
+| **Grader / verifier** | Separate verifier image; replays deliverable as unprivileged `rewardkit` `Worker` on fresh emulators (or live project before wipe); uses end-of-phase markers (no wall-clock waits), crash failpoints, verify-time ID/timestamp randomization, invariant & must-not checks (excluding prudent reads from state hashes), self-check that voids on reference/oracle mismatch; writes `reward.json`, `reward-details.json`, `ctrf.json` | [async pipeline grading](docs/research/tasks-and-rewards.md#asynchronous-pipeline-replay-and-invariants) |
+| **Live runner & bootstrap** | Terraform + script for user-owned GCP orgs; 3-project lease pool, drift-checked cleaner + quarantine, billing kill switch, end-state API dump, hidden-data rerun before wipe | [real-cloud track](docs/research/runtime-and-isolation.md#real-cloud-track) |
+| **Parity & admission tooling** | Differential parity runner against billed GCP project; LLM triage prompts; alternative-reading regrade helper; cheat catalog; mutation test harnesses; results table generator | [task-authoring.md](docs/research/task-authoring.md#validating-the-grader) |
+
+### Admission, validation, and calibration
+
+Executed in order once the task is built:
+
+1. **Validate the grader (CI — false-negative & false-positive defense, Q26):**
+   - **Stability:** oracle = 1 in both modes across visible + hidden copies; 100 emulator reruns under CPU contention and 10 live reruns with zero flips; no-op = 0; inert edit = 0; egress test passes (including agent-vs-app separation on `generativelanguage.googleapis.com` if Gemini is used).
+   - **False negatives:** **6 equivalent correct solutions** spanning allowed designs all score 1 across 3 transformed reruns (timestamp shift, ID offset, arrival permutation), non-default configs, and a +30-day clock-shift regrade. Exclude read-only verification calls from proxy-log state checks and normalize numeric formatting.
+   - **False positives:** ≥18 hazard/invariant mutants (every defect class and crash point), SQL mutants (if BigQuery SQL is core: ELT-Bench++ 9 operators ported to BigQuery via `sqlglot`), Python mutants (`cosmic-ray`), leave-one-part-out (`taskvet`), and ≥8 scripted cheats all score 0.
+   - **TB toolchain:** `harbor lint`, `harbor check` / staged review, `validate_ctrf.py`, resource sizing (3× headroom), verifier timeout = `max(120 s, 10× oracle)`.
+2. **Full surface parity** against real GCP (Q31).
+3. **Calibration rounds:** Run Astra max and Opus 5.5 max (5 trials each, Q4). Treat `0/N`, lab splits (5/5 vs 0/5) and convergent wrong answers as **spec/grader defects by default** until trajectories prove otherwise; run **alternative-reading regrades** on failure clusters (Q17). Fix and repeat until clean.
+4. **Adversarial & solvability checks:** TB `/cheat` red-team run (`mini-swe-agent` + GLM 5.3, must score 0); hinted run if 0 calibration trials pass (Q5).
+5. **Blind human solve & review:** An independent paid GCP AI/ML/DE engineer (matching the chosen task's domain, who did *not* see the M1 proposals) runs an ordinary recorded trial (not `harbor task start-env`, which leaks `solution/` and `tests/`), then reviews oracle, grader and cheat catalog (Q5). Any spec change triggers a fresh second blind solver.
+6. **Freeze version** once no calibration trial hits a fence on a reasonable operation and all checks above are green.
+7. **Release sweep (fresh trials on frozen version):** 10 emulator trials and 5 live trials per configuration (Q4, Q10) — doubling as the TB 5.0 admission rehearsal for Fable 5.2 max + Astra xhigh. Hand-audit every pass, triage every failure, inspect any >20 pp emulator-vs-live gap, verify ≤1/10 bar (Q3).
+8. **Your approval & release** (Q32–Q33).
+
+**Engineering defaults** *(applied unless you override them)*:
+- **Reproducible emulator runs:** fixed structure seeds, stated as-of date, `TZ=UTC`, digest-pinned images; CI verifies two oracle runs match. Live runs report variance.
+- **Single-step Harbor task** (no `[[steps]]`) so `verifiers` and `prime-rl` can read it later.
+- **Never grade ATIF trajectories** (agents can forge them); grade only end state, reruns and signed proxy logs.
+- **Random per-trial resource IDs** delivered via config file; no ID, label or filename hints at faults or grading.
+- **`pids_limit` on every service** and non-colliding emulator process names (so `pkill -f` can't hit sidecars/agents).
+- **Pinned Harbor with `HARBOR_TELEMETRY=off`.**
+- **2026 + former GCP service/API names** stated where helpful so older-cutoff models aren't tripped by renames (e.g., Gemini Enterprise Agent Platform / Vertex AI, Storage Write API (REST) / `tabledata.insertAll` — [2026 names](docs/research/gcp-customer-projects.md#names-used-in-2026-sources)).
+
+### Milestones, timeline, and budget
+
+| Milestone | Scope | Exit gate | Est. duration |
+|---|---|---|---|
+| **M0. Decide & de-risk** | Confirm Q1–Q14. If targeting TB 5.0, ask Discord `#tb-tasks` about freeze date, Frontier-Bench, `no-network` and normative spec files. Start GCP Terms §7 legal review (Q11). Set up domain, Cloud Identity, live GCP org and dedicated gVisor VM (Q12). Build minimal proxy v0. Run M0 spikes (list below). | Service/runtime pool locked (including `aimock` / optional `pgvector` or Secret Manager if spikes pass); toy task behind minimal proxy passes oracle=1 / no-op=0 on local Docker, Modal and live VM with egress isolation verified. | ~4 weeks |
+| **M1. Choose the task** | 3–5 proposals (AI/agent/ML tracks first, DE fallback) → realism check → shortlist 2–3 → rules-first prototypes + hinted kill test (Q9). | You approve 1 idea whose rules-first prototype scores ≤1/6 on calibration configs for capability reasons. | ~4 weeks |
+| **M2. Build & validate** | Build all v1 components in both modes; run Admission steps 1–2 (full CI validation suite + surface parity). | Oracle/no-op, 6 equivalent solutions, all mutants/cheats, TB lint, egress test and full parity pass in both modes. | ~6 weeks |
+| **M3. Calibrate & admit** | Admission steps 3–6 (calibration rounds, `/cheat`, blind human solve & review, version freeze). | Every last-round calibration failure is a capability failure; `/cheat` = 0; blind solve passes; version frozen. | ~5 weeks |
+| **M4. Release** | Admission steps 7–8 (release sweep, hand audit, approval, publish per Q32–Q33; live/parity numbers only after Q11 clears). | v1 definition of done met. | ~2 weeks |
+
+**M0 spikes** *(each in a Harbor compose task with `no-network`, measuring startup, memory, reset time and error shapes)*:
+1. **Harbor isolation & state hand-off:** compose under `no-network` on local Docker ([harbor#3992](https://github.com/harbor-framework/harbor/issues/3992)) and Modal (pre-pulled/allowlisted sidecar images) (research OQ 4; Q18).
+2. **BigQuery engine probe:** Flip-to fork, CloudBurrow build and `zigquery` vs `goccy` v0.8.1 — checking Storage Write API offsets, `MERGE` duplicate-key behavior, float/timestamp parity (for Track 3), and `ALTER TABLE` (research OQ 6; Q30).
+3. **Pub/Sub backend & gRPC proxy:** `floci-gcp`, Firenook or `pstest` vs live Pub/Sub on ack-deadline expiry, `modifyAckDeadline(0)`, redelivery and StreamingPull leases; verify whether proxy tracks ack IDs inside bidirectional StreamingPull gRPC (fallback: unary pull/push) and handles h2c under Harbor network policy.
+4. **AI/ML endpoint & optional service wiring:**
+   - **`google-genai` → proxy → `aimock` (emulator) / pinned Gemini (live):** verify `GOOGLE_GEMINI_BASE_URL`/`GOOGLE_VERTEX_BASE_URL` fails closed, response-log replay works (grade one live trial from its log; no benchmark found grades this way, Q7), and **app calls cannot ride on the Gemini agent's `generativelanguage.googleapis.com` allowlist** (Q20).
+   - **Cross-service edges:** `goccy` ↔ GCS emulator load/extract; GCS → Pub/Sub notifications; Secret Manager (`floci-gcp` + DNS/TLS task CA if Track 1 is targeted); proxy-relayed plain Postgres + `pgvector` 0.8.5 in both modes with per-trial DB reset (if Track 2 is targeted); `mwpryer` Cloud Tasks / Functions Framework only if needed (research OQ 1, 10; Q7, Q8).
+5. **Verifier rebuild & collection:** quiesced snapshot/dump + full deliverable tree collection inside Harbor's 60 s collect timeout; unprivileged `Worker` rerun + probe.
+6. **Harnesses under no-egress:** test baked images (`skip_install=true`) vs per-phase network policy for Q4 harnesses + `mini-swe-agent` (incl. `LITELLM_OFFLINE_MODE=true`, Antigravity glibc 2.36); record exact allowlist hosts; run egress test (Q23).
+7. **Live end-to-end toy task:** proxy-only credentials, per-service egress isolation (fallback: proxy on live VM host outside agent network), project lease/drift-clean, end-state dump, measured per-trial cost (incl. Gemini Flash-Lite if used) and BigQuery quota headroom.
+
+**Estimated timeline & all-in budget (Q14):**
+- **Timeline:** ~21 weeks (~mid-May 2027 if work starts 2026-12-21), driven mainly by M0 spikes and external lead times (legal review, engineer recruiting, TB proposal review if Q1 = yes).
+- **Budget** *(each line pauses spend if exhausted; model inference is re-estimated after the first M1 kill test)*:
+
+| Budget line | Proposed cap | Basis and variance note |
+|---|---|---|
+| **Model inference (agents)** | **$6,700** *(re-estimated after M1 kill test)* | TB 4.1 DE averages: Astra $4, Gemini $3, Opus 5.5 $15, Fable 5.2 $52 ([costs](docs/research/de-agent-performance.md#aggregates)). Assuming ~2× average: prototypes ~$350–$600, calibration ~$800, emulator sweep (5×10) ~$1,800, live sweep (5×5) ~$900, reserve ~$2,600 (rerun + hinted + `/cheat` + late model). **Risk:** hard TB 5.0 candidates have reached $4–$67/trial (Astra) and $35–$214/trial (Fable), which could double sweep cost. |
+| **Live GCP (incl. in-task Gemini calls)** | **$500** | Parity suite, M0 live spike, live sweep (≤$0.50/trial; ~200 Flash-Lite queries cost ~$0.04–$0.30), live VM stopped when idle |
+| **Sandbox compute (Modal)** | **$600** | Measured in M0; capped until measured |
+| **Outside engineer(s)** | **~$3,600** *(cap **$6,600**)* | Hourly, no pass/speed bonus (~$150/h × ~24 h for blind solve, review & debrief; cap covers rework or a fresh 2nd blind solver; get 2–3 quotes first, Q5) |
+| **Legal review (GCP Terms §7)** | *Separate quote* | Approved up front before starting (Q11) |
+| **Total (excl. legal)** | **~$11,400–$14,400** | Offset by Google Cloud & model-lab research credits applied for before calibration (Q14) |
+
+**After v1** ([deferred topics](#after-v1)):
+- Expand the benchmark across AI engineering, ML systems/serving, data engineering and cloud backend/infra (new tasks + generator-derived variants, never reusing v1's hidden seeds).
+- Connect RL training: Harbor's RL paths (`SkyRL`, then `TRL` via OpenEnv) on the same task format.
+- Build or adopt richer emulators / live-only tracks for what has no local parity today: Gemini Enterprise Agent Platform (Agent Runtime, Vector Search 2.0, Model Armor, Agent Gateway), GPU serving, Composer, Dataflow, IAM and VPC-SC.
 
 ### Risks
 
-| Risk | Mitigation |
-|---|---|
-| Emulators diverge from GCP, so agents learn wrong behavior | Admit only operations that pass parity; fence the rest; pull tasks whose modes disagree |
-| A live run overspends, since GCP budgets only alert | Byte caps in the proxy, per-project quotas, a billing-disable function and a kill switch (Q42) |
-| Crashed live trials leak paid resources | The runner owns leases; the cleaner checks drift and quarantines (Q38) |
-| An agent steals live credentials or damages resources | Tokens only in the proxy, per-trial projects, least-privilege roles, org policies, gVisor on a dedicated VM (Q39–Q44) |
-| Publishing live results breaks GCP's terms (General Service Terms §7) | Legal review before any live number is published (Q19) |
-| A client or emulator silently reaches real GCP in emulator mode (unsupported variables, emulator-to-emulator calls, runtime downloads) | Fail-closed wiring, no internet in the sandbox, no credentials there, and an egress test in CI ([wiring](docs/research/runtime-and-isolation.md#client-wiring-offline-fail-closed)) |
-| Harbor provider limits: closed-network compose breaks on local Docker (harbor#3992); Daytona, Novita, Blaxel and Vercel drop allowlists in compose mode | Require only providers that work (Q29); fix or work around #3992 |
-| Benchmark sweeps are expensive (about $15k of inference per mode) | Spending caps and approvals (Q14, Q15); regrade stored trials instead of rerunning |
-| goccy upstream is dormant (since 2026-06) | Pin it, fork it for determinism (Q45), keep the engine swappable behind the REST v2 contract |
-| Most third-party emulators are young, one-person and partly agent-written; floci-gcp changes fast (two releases a month) | Pin versions, re-run parity on every upgrade, keep one adapter per backend ([emulators.md](docs/research/emulators.md#risks-across-emulators)) |
-| Emulator licenses: Google's emulator JARs ship with no license file; Spanner Omni, AlloyDB Omni and LocalCloud bar publishing benchmark results, and LocalStack's terms bar benchmarking | Keep those out of published images (Q79); legal review before publishing fidelity scores |
-| Skill2Env covers GCP first, at larger scale | Compete on measured fidelity and live mode (Q81) |
-| Task and grader defects (outside audits found them in 15–45% of Terminal-Bench tasks after its own review) | Admission (Q48), every graded rule in the instruction (Q34), outside review (Q75) |
-| Training gains don't transfer to real GCP | The M3 transfer test |
-| Public tasks and data were seen in pretraining, or can't be redistributed | Public-derived tasks are training-only (Q8); data license rule (Q49) |
+| Theme | Specific risk | Mitigation |
+|---|---|---|
+| **Task validity & shelf life** | Low pass rate comes from spec/grader defects (all 9 hardest TB 4.1 tasks and TB's serving-engine tasks had defects); grader rejects valid alternative solutions (71.7% of defects are false negatives); AI/ML tasks saturate once rules are stated | Rules-first kill test (≤1/6), 6 equivalent correct solutions, hazard/SQL/code mutants, default-defect triage + alternative-reading regrade, independent blind solve, ≤1/10 bar, verify-time randomization, lookup audits, retire on saturation (Q3, Q5, Q9, Q17, Q26, Q35) |
+| **AI-specific fairness & determinism** | Non-deterministic LLM outputs (`T=0` or CPU) flake grading; Gemini agent's `generativelanguage.googleapis.com` allowlist leaks into the app under test, giving Gemini an unfair live path in emulator mode | Never grade exact model prose — grade deterministic state over `aimock` (emulator) or logged proxy responses (live); isolate app traffic from agent traffic and rerun offline in verifier (Q10, Q20, Q31) |
+| **Feasibility & statistics** | Cross-service emulators or `aimock`/`pgvector` wiring break in M0; no AI/ML idea stays ≤1/6 under v1 constraints; single task has wide CIs (1/10 → 95% Wilson CI 2–40%) | M0 spikes before choosing task; DE cutoff-ledger seeds as fallback; 2nd proposal round + ordered constraint-relaxation ladder (Q7, Q9); report Wilson CIs + reading guidance + no scale claims (Q3, Q33, Q37) |
+| **Emulator / live parity** | Modes disagree; `goccy` dormant (since 2026-06) or Pub/Sub backend lacks lease/redelivery fidelity; `pgvector` version drift; live verifier hits BigQuery per-table quotas; local Docker `no-network` compose bug (`harbor#3992`) | Full supported-surface parity suite, pin `pgvector` 0.8.5, hand audit of >20 pp mode gaps, M0 engine/Pub/Sub/isolation spikes, quota-budgeted replays, pinned versions + monthly checks (Q10, Q18, Q30, Q31, Q34) |
+| **Live security, spend & legal** | Agent steals credentials, leaks resources or overspends (GCP budgets only alert); client silently hits real GCP in emulator mode; publishing live/parity numbers breaches GCP Terms §7 | Proxy-only short-lived tokens, per-trial projects, drift-checked cleaner, 4-layer spend/token caps + kill switch, gVisor VM, egress test in CI, legal review started in M0 with private-parity fallback (Q11, Q12, Q20, Q28, Q29) |
+| **Budget & TB intake** | Hard trials cost 2–4× average (Fable up to $214/trial); TB 5.0 rejects `no-network` or freezes/moves to Frontier-Bench | Hold out Fable from calibration, hard per-line budget pauses, re-estimate after 1st kill test, check Discord `#tb-tasks` before M0 (Q1, Q4, Q14) |
+
+---
+
+## Open questions
+
+Nothing below is decided until you confirm or edit it. Questions are split into **14 key decisions that block M0**, followed by **compact confirmation tables** for build-time and release-time defaults.
+
+*(Numbering was consolidated on 2026-12-21 from the earlier Q1–Q67 and the 40-task Q1–Q87 in commit `9fdf602`.)*
+
+### Key decisions (answer before M0)
+
+These 14 forks shape scope, domain focus, TB 5.0 compatibility, the difficulty bar, legal/cloud setup and budget.
+
+#### Q1. Target Terminal-Bench 5.0 in v1, or ship only as our own Harbor dataset?
+- **Proposed default:** Follow TB 5.0's format and lint rules, ship v1 as our own Harbor dataset, and decide *before M0* (after asking Discord `#tb-tasks` about TB 5.0's freeze date, Frontier-Bench, `network_mode = "no-network"` and normative spec files) whether to also submit the emulator variant to TB 5.0.
+- **Why:** TB 5.0 requires proposal approval *before* a PR, enforces open internet on `main`, has tight reviewer capacity (1 task merged since 2026-09), and has no published due date. Submitting to TB also forces a fully public release (Q32) and human-written text (Q13).
+- **If you flip to "TB 5.0 is a v1 goal":** Send the TB proposal immediately after M1's kill test, and either get `no-network` approved as mechanistic anti-cheat or design an open-internet TB variant (with proxy fail-closed on `*.googleapis.com` + trajectory lookup audits).
+
+#### Q2. What does v1 deliver, and how far ahead do we engineer?
+- **Proposed default:** One task (emulator + live Harbor directories from one source), its results, the live bootstrap, and only the infrastructure this task needs — structured cleanly to grow (proxy, task source format, live runner). Nothing built purely for RL or a multi-task suite (no pooled emulator server, task generators, throughput targets, or training-only fault injection).
+- **If you change it:** Adding RL rollout infrastructure or multiple tasks adds months before proving one unsaturated GCP task works.
+
+#### Q3. What counts as "unsaturated"?
+- **Proposed default:** On the frozen release sweep, **no configuration passes more than 1 of 10 emulator trials** (95% Wilson upper bound 40.4%; pooled ≤5/50 gives ≤18% upper bound), reported with Wilson intervals and a dated claim. Zero passes are allowed if Q5's solvability proof holds.
+- **Why:** The earlier "≤3 of 10" bar had a 60.3% Wilson upper bound and let a 25%-pass task clear 78% of the time. TB 3.0 targeted ≤30% (launched at 34.6%) and jumped rapidly; TB 5.0 closes candidates at 3/3 and 2/4 and calls 1/6 strong. Under METR's 3.6-month doubling, staying ≤30% for 6 months requires ~≤14% at release.
+- **If you change it:** Raising the bar to ≤2/10 speeds up M1/M3 but shortens shelf life significantly.
+
+#### Q4. Which agent configurations are in the bar, and which are held out?
+- **Proposed default:**
+  - **5 configurations in the release sweep** (TB 4.1's best row per lab family at its effort, plus one lower-effort row because Opus 5 scored higher at xhigh than max on TB 4.1 DE):
+    1. GPT-6.3 Astra in Codex (`max`)
+    2. Opus 5.5 in Claude Code (`max`)
+    3. Opus 5.5 in Claude Code (`xhigh`)
+    4. Fable 5.2 in Claude Code (`max`)
+    5. Gemini 4 Carbon in Antigravity (`high`)
+  - **Calibration uses only #1 and #2** (Astra `max`, Opus 5.5 `max`). #3, #4 and #5 are **held out** until the frozen release sweep (prevents overfitting and saves ~60% of calibration cost by holding out Fable). Calibration trials are never reported. If a held-out config breaks the bar, calibration resumes with it included and the report discloses this.
+  - **Harness flags:** pass `CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK=1` and `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` via `--ae` (Harbor doesn't set them), instruction on stdin, max output tokens for the effort.
+  - **TB 5.0 rehearsal & late models:** if rehearsing TB 5.0 admission, include Astra at `xhigh` (TB's `/run` pair is Fable `max` + Astra `xhigh`). A frontier model released before freeze joins the release sweep. Also report the **any-model / router** union pass rate alongside per-config rows (a router topped TB 4.1 at 71.2%).
+- **If you change it:** Dropping Fable cuts sweep cost by >50% but leaves out the strongest Claude-family row.
+
+#### Q5. How do we prove solvability and run the blind human solve?
+- **Proposed default:** All three:
+  1. **Oracle = 1** in both modes on visible and every hidden copy.
+  2. **Blind solve by an independent paid GCP engineer** (domain-matched to the chosen task — AI/ML or DE; not employed by any ranked lab; recruited directly, not via lab-affiliated platforms like Mercor/Outlier/Snorkel/Handshake; under NDA until release). **Do not use the same person who checked M1 proposals** (avoids priming). Run as an **ordinary recorded emulator trial** (never `harbor task start-env`, which copies `solution/` and `tests/` and opens network): 8 h work within a 10 h window, web allowed with lookups logged, optional non-frontier AI (e.g. Sonnet 5) for implementation with transcripts submitted, hourly pay with no pass/speed bonus (~$150/h × ~24 h ≈ $3,600; $6,600 cap; get 2–3 quotes). After recording the result, they review the oracle, grader and cheat catalog.
+     - **Failure rule (fixed in advance):** spec/grader defect or disputed wording → fix + **fresh second blind solver**; solver's own error → hinted run suffices (39% of qualified experts fail a valid task on HCAST); second unexplained failure → pause for your decision.
+  3. **Hinted run:** if 0 unhinted release trials pass, a run given the author's hint must pass (distinguishes "hard" from "underspecified" or "unsolvable").
+- **If you change it:** Reusing the M1 realism reviewer as the blind solver saves a small amount of recruiting but weakens blindness.
+
+#### Q6. Which sources of difficulty are allowed, and must the task include a non-action decision?
+- **Proposed default:**
+  - **Allowed (prioritized by 2026 evidence):** stated rules interacting across multiple cutoffs with irreversible commits (e.g., token/usage ledgers, model promotion/rollback, ACL cutoffs), the only source with panel evidence; exhaustive (non-sampled) work; schema changes *only where they silently corrupt*; truthful reconciliation/eval counts graded against verifier counts; decoy resources with observable non-authoritative evidence; cross-service debugging; and **at least one decision not to act** inside the 0/1 reward (e.g., refuse/redact a PII request, block a regressed model release, quarantine invalid data, or hold a cutover flip).
+  - **Allowed only if it passes a hinted kill test:** delivery-fault mechanics, idempotent reruns and crash recovery, cross-request / streaming / retry / cache-invalidation state, and online-vs-batch parity. Stated, the first three tend to saturate: ArrivalBench cut silent failures to 0.0%, and TB closed `microservice-pipeline-repair` (6/6, [#1513](https://github.com/harbor-framework/terminal-bench/pull/1513)) and `crash-safe-vault` (39/39, [#1127](https://github.com/harbor-framework/terminal-bench/pull/1127)) as too easy. The streaming and parity evidence comes from older models, single runs or analogy ([ML and AI](docs/research/ml-ai-engineering.md#what-saturated-and-what-holds), [backend and infra](docs/research/backend-infra.md#what-saturated-and-what-holds)).
+  - **Banned:** model-quality or latency/speed targets (saturate or break hardware-independent grading), unstated rules, hidden limits/timers, missing doc facts, emulator quirks, corner-case soup, clerical cleaning/arithmetic, inferable synthetic generators, tight time limits, timing/host-dependent grading, attack themes.
+- **If you change it:** Dropping the non-action requirement widens the seed pool slightly, though most top tracks include it naturally.
+
+#### Q7. Which GCP services & local engines are in the v1 pool, and may the deliverable call an LLM?
+- **Proposed default:**
+  - **Core pool (≥3 interacting services/endpoints):** BigQuery, Cloud Storage, Pub/Sub, plus a **Gemini-shaped model/embedding endpoint** (`google-genai` routed via our proxy to `aimock` in emulator mode and a token-capped pinned Gemini model live).
+  - **Optional additions (only if the shortlisted track needs them and M0 spikes pass in both modes):** Secret Manager (`floci-gcp`), Cloud SQL Postgres + **`pgvector` 0.8.5** (exact Cloud SQL version; plain Postgres through the proxy, connectors fenced, Q31), Cloud Tasks (`mwpryer`), Cloud Scheduler (`floci-gcp` `RunJob`), Cloud Run functions (Functions Framework). If fewer than 3 services pass M0, ask you before falling back to 2.
+  - **Out of v1 (no local emulators or GPU-bound):** Vertex AI / Gemini Enterprise Agent Platform control planes (Agent Runtime, Memory Bank, Sessions, Vector Search 2.0, RAG Engine, Model Armor, Agent Gateway, Tuning), GPUs, Composer, Dataflow, Dataproc, Dataform, Datastream, Knowledge Catalog, Spanner, Bigtable, GKE, Compute Engine.
+  - **Calling an LLM from the deliverable:** **Yes, only through our proxy's Gemini-shaped endpoint**, with zero model-quality or exact-prose checks in the reward. In emulator mode, `aimock` (or a small CPU model with invariant checks) answers deterministically; in live mode, a pinned Gemini model answers under a token cap and the grader computes expected state from the proxy's log of responses actually returned. No benchmark found grades live runs this way, so M0 spike 4 grades one live trial from its log; if that fails, ask you before changing this default or Q10.
+- **If you change it:** Dropping the Gemini-shaped endpoint restricts v1 to Tracks 3–4 and DE fallback; adding Vertex Agent Platform forces a live-only v1 or writing a custom emulator.
+
+#### Q8. What domain and work shape does v1 target, and where does the agent's code run?
+- **Proposed default:**
+  - **Domain priority:** Prioritize **AI/agent engineering and ML serving/plumbing on GCP** (Tracks 1–4: LLM usage gateway + ledger, permission-aware incremental RAG, online/offline ML parity or CT loop, agent-eval release gate) — work that is interesting to study, sits beyond what Google's 2026 agents claim to automate, and runs on existing emulators. Keep the strongest core DE cutoff-ledger seeds as fallback if AI/ML candidates saturate on the M1 kill test. New scenario, never a port of a public task or single-fault repair.
+  - **Execution:** workspace code (a CLI/service/package) launched and rerun by the grader. Deployed GCP services (Cloud Run / Cloud Run functions) are allowed *only* if an M0 spike proves a deploy/invoke/retry path with full parity between local runtime and live GCP. Evidence so far: only CloudBurrow serves `gcloud run deploy` (Cloud Run's v1 API), and it needs kind, which fails under gVisor; the likelier path is the grader building and running the agent's container (live: deploying it) with deploy commands fenced, which Q31 would have to allow.
+- **If you change it:** Locking strictly to core DE removes the `aimock`/`pgvector`/Secret Manager spikes but sacrifices the AI/ML focus; requiring live Cloud Run deploys adds heavy M0 complexity.
+
+#### Q9. How do we choose and kill-test task ideas?
+- **Proposed default:** Run the M1 funnel ([Choosing the task](#choosing-the-task)): 3–5 proposals (≥3 from AI/agent/ML Tracks 1–4, plus 1–2 DE fallbacks) → realism check → shortlist 2–3 → rules-first prototypes behind M0's minimal proxy → **kill test** (3 trials each on Astra max + Opus 5.5 max, plus 1 hinted run). **Drop immediately at >1 of 6 passes before any fix round**, or if difficulty vanishes once a rule is stated.
+  - **If all shortlisted ideas drop:** run one more proposal round. If that fails too, relax constraints one at a time with your OK in this order: allow deployed code (Q8) → grade IAM (Q25) → let modes differ (Q10). Pause if inference budget runs out first.
+- **Why:** Waiting 3 fix rounds burns budget on saturated concepts; TB closes too-easy ideas on the first run.
+
+#### Q10. Must the task run identically in both modes, and in which mode is the bar measured?
+- **Proposed default:**
+  - **Both modes mandatory**, sharing the exact same instruction, oracle and grader. No emulator-only machinery (frozen clock, non-GCP faults); ≤$0.50 GCP per live trial (including any in-task Gemini Flash-Lite calls); verifier writes sized well within live BigQuery per-table quotas (5 metadata updates/10 s, 2 concurrent DML, 1,500 jobs/day). If the deliverable calls Gemini, live grading computes expected deterministic state from the proxy's logged upstream responses rather than fixed gold text. "Today" is a stated as-of date with zone-explicit timestamps.
+  - **Bar measured in emulator mode** (10 trials/config, published). Live mode runs **5 trials/config** once emulator calibration passes (stays internal until Q11 clears). Any configuration whose pass rate differs by **>20 percentage points** between modes (at `n = 5`, even 1 live pass vs 0/10 emulator is 20 pp — cheap to audit when passes are rare) is reviewed by hand as a likely fidelity bug before release.
+- **If you change it:** Relaxing mode parity lets us use emulator-only tricks or Vertex-only live tasks, but breaks the core sim-to-real claim.
+
+#### Q11. Block publishing any live or parity numbers until a legal review of GCP Terms §7 clears?
+- **Proposed default:** Yes. Start legal review of GCP General Service Terms §7 (conditions on publishing benchmark results) in M0, specifically asking both about live benchmark results and about publishing per-operation pass/fail parity outcomes. Until it clears, publish nothing measured on real GCP (claim reads "parity-tested privately; results withheld pending a terms review", Q37).
+- **If you change it:** Publishing live or parity numbers without clearance risks a GCP terms breach.
+
+#### Q12. Dedicated GCP organization, billing account, and live-mode VM?
+- **Proposed default:** Yes, all new and project-only, set up in M0:
+  - A new GCP organization (requires a domain you own + free Cloud Identity or Google Workspace account) with 3 folders (`parity`, `live-trials`, `ops`) and its own billing account.
+  - Live trials run **only** on a dedicated cloud VM running nothing else, with agent containers under gVisor and the real metadata server blocked — never on your workstation. *(Google's managed Harbor eval preview is not used in v1: it supports only Antigravity, doesn't enforce per-task `network_mode`, and exposes the metadata server.)* Emulator trials may run under plain Docker anywhere.
+- **If you change it:** Running live trials on a shared org or local workstation creates blast-radius risk for real credentials.
+
+#### Q13. Ownership, human vs coding-agent authorship, and lab-API exposure before release?
+- **Proposed default:**
+  - **Ownership:** You personally own all repos, Harbor Hub org, domain/Cloud Identity, GCP org/billing and model API accounts. No outside contributors before v1 besides the paid engineer(s) (Q5).
+  - **Authorship:** Coding agents build code, infra, tests and research; **a human writes `instruction.md`, README explanations, and proposal/PR text** (TB closes AI-written instructions on sight). Agents may decide internal implementation details without asking; anything changing scope, the task, public interfaces, licenses, publication or spending >$50 needs your OK and goes in a decision log in this README.
+  - **Pre-release lab exposure:** Allowed (we use lab coding agents to build and lab APIs to calibrate). Use API accounts with training-on-inputs disabled where offered, turn off harness/Harbor telemetry, and disclose this in the task README.
+- **If you change it:** Avoiding ranked-lab APIs/agents during build/calibration would block calibrating on Q4's panel.
+
+#### Q14. Budget, funding, and target date?
+- **Proposed default:**
+  - **Budget caps:** Agent model inference **$6,700** (re-estimated after M1's first kill test, given hard-trial variance up to $214/Fable trial), Live GCP (incl. any in-task Gemini calls) **$500**, Modal **$600** (measured in M0), Outside engineer(s) **~$3,600 expected / $6,600 cap**, Legal review quoted separately. Any exhausted line pauses paid work until you approve more.
+  - **Funding:** You, plus Google Cloud and model-lab research credits applied for before calibration starts.
+  - **Target date:** **2027-05-14** (~21 weeks from 2026-12-21, including M0–M4 and external lead times). If Q1 targets TB 5.0, check TB 5.0's freeze date and Frontier-Bench status in Discord `#tb-tasks` before M0.
+
+---
+
+### Defaults to confirm before building (M2)
+
+Skim and confirm, or flag any row to change. *(M0 spikes also rely on the defaults in Q18, Q20, Q23, Q28, Q29 and Q30.)*
+
+#### Task format and agent environment
+
+| Q | Topic | Proposed default | Key note / trade-off |
+|---|---|---|---|
+| **Q15** | **TB 5.0 rules & normative spec files** | Follow all TB 5.0 lint rules (`rewardkit`, `ctrf.json`, canaries, 7 metadata keys, 4 README sections, digest pins, no compose volumes, root agent user); run TB lint in CI from M1. | No TB ruling yet on whether rules in a referenced spec file pass `test_instruction_alignment`; confirm in the TB proposal if Q1 = yes. |
+| **Q16** | **Reward format** | Headline `reward` is strictly 0 or 1 (all-pass via `rewardkit`); stage sub-scores as `rewardkit` dimensions in `reward.json`; measured values and thresholds in `reward-details.json`. | Failing TB trials pass a median 85% of checks while missing the crux; sub-scores expose where agents fail without diluting the binary bar. |
+| **Q17** | **Failure triage & voiding** | Only capability failures count toward the bar. LLM triages every failed trial (capability, spec, emulator, grader, infra/harness, timeout) and you confirm each. Treat `0/N`, lab splits (5/5 vs 0/5) and convergent wrong answers as defects by default; run alternative-reading regrades on failure clusters. Void and rerun infra failures we cause; agent timeouts, context overflow and token-cap errors score 0. | Fixes every spec/emulator/grader/timeout defect found in calibration or release sweep and reruns. |
+| **Q18** | **Sandbox providers** | Emulator variant passes on local Docker and Modal (compose only, no single-container variant). Live variant runs only on the dedicated live VM (Q12). | Single-container exposes emulators on loopback. M0 solves local Docker `no-network` compose (`harbor#3992`) and Modal image pre-pull/allowlist. |
+| **Q19** | **Agent tools & offline docs** | Linux shell with stock `gcloud`, `bq` and Python SDKs (incl. `google-genai` if needed) wired to proxy (same in both modes; no web console, no MCP in v1; Java/C#/Rust Pub/Sub unsupported). Frozen offline GCP docs snapshot with shell search CLI + CC BY 4.0 attribution. | Never withhold official docs; prevents missing-doc failures while staying offline. |
+| **Q20** | **Network policy (`no-network`) & Gemini host overlap** | No open internet during trials: allow only exact agent model API hosts + our proxy; egress test verifies no other `*.googleapis.com` host resolves, and that hosts the proxy intercepts (Q31) resolve only to the proxy. Because Gemini's agent host (`generativelanguage.googleapis.com`) overlaps the Gemini API an AI task may call, isolate app traffic from the agent's key/host (fake ADC + `GOOGLE_GEMINI_BASE_URL` to proxy) and verify deliverables offline against the shim in the verifier. | Prevents misconfigured clients hitting real GCP and keeps emulator comparisons fair across Gemini vs non-Gemini agents. Revisit open internet only if TB 5.0 rejects `no-network` (Q1). |
+| **Q21** | **Google agent skills (`google/skills`)** | Excluded from calibration and release sweeps. Optional single labeled post-release run on the best config reported beside results. | Skills can swing scores dramatically (2/48 → 44–47/48 on Google's Data Agent Kit evals). |
+| **Q22** | **Instruction, design freedom & time limit** | `instruction.md` stays 2–3 human-written paragraphs naming normative spec files by absolute path (data/API contract, schemas, supported surface, per-trial caps, preinstalled packages, per-trial config IDs). Ends with TB's required suffix (nothing else signaling an eval); headless (ending on a question = 0); no visible tests. Fix only interfaces and run contract, never internal design. **Flat 8 h time limit — never lower it.** | Tight limits create fake difficulty that saturates when lifted (`layout-config-recreation`); every TB `main` task uses 8 h. |
+| **Q23** | **Harnesses under no-egress** | Support Q4's harnesses (Codex, Claude Code, Antigravity) + `mini-swe-agent` (for `/cheat`), pinned; record harness version and dated model ID per trial. M0 chooses between baked images (`--ak skip_install=true`) and TB's per-phase network policy (install hosts allowed only during setup). | Must satisfy per-harness offline prerequisites (e.g. Antigravity glibc 2.36, `LITELLM_OFFLINE_MODE=true` for `mini-swe-agent`) and pass a real `no-network` trial. |
+
+#### Grading, data, and validation
+
+| Q | Topic | Proposed default | Key note / trade-off |
+|---|---|---|---|
+| **Q24** | **Hidden data & stated-rules contract** | Rerun deliverable on ≥3 independent hidden copies/traffic traces (re-keyed, shuffled, fault-injected) + an idempotency rerun; all must pass against an independent Python reference parity-checked on real GCP. **Hidden copies vary only values, keys, order, volume and fault placement — never which rules apply.** Every graded case type is stated in the spec and appears at least once in visible data (or is announced if agent sees no data). | Hidden-only case types are ruled spec defects on TB (`ontology-kg-querying`, `bun-sourcemap-leak`). Re-keying cuts paid hacks from 54.1% to 1.9%. |
+| **Q25** | **Code-only reward; cost & IAM** | No LLM judge and no exact model-prose match in reward (LLMs only triage failures and flag hacks offline; human confirms hacks → 0). Don't grade BigQuery bytes scanned unless cost is the crux (proxy logs & caps bytes; `goccy` reports result size); **token/budget caps enforced by an AI gateway *are* deterministically gradable from the proxy log**. Don't grade IAM (pre-granted in both modes; call log zeroes self-grants, out-of-scope deletes and protected-dataset writes). | Eliminates judge drift (RLI judge overshot humans 2.3–2.9× on unseen models) and unfaithful local IAM emulation. |
+| **Q26** | **Grader validation & anti-cheat suite** | Run the full CI validation suite before calibration: 100 emulator + 10 live oracle reruns, **6 equivalent correct solutions** (with transformed reruns, non-default configs, +30 d clock shift), ≥18 hazard/invariant mutants, SQL mutants (if BigQuery SQL is core: `sqlglot`/ELT-Bench++), Python mutants (`cosmic-ray`), leave-one-part-out (`taskvet`), ≥8 scripted cheats, 1 honeypot resource, and TB's `/cheat` red-team run. Exclude prudent read calls from state hashes. | Defends against *both* false negatives (71.7% of real benchmark defects; τ-bench read-hash bug) and reward hacking. |
+| **Q27** | **Task data & licensing** | Seeded generator producing synthetic data/corpora with non-inferable structure, re-keyed and shuffled; ≤~25k rows/table unless needed and `goccy` handles it. Third-party data or small local model weights only under MIT, Apache-2.0 or CC BY. | Avoids public-dataset leakage, inferable synthetic patterns, and gated model downloads. |
+
+#### Live mode and emulator mode
+
+| Q | Topic | Proposed default | Key note / trade-off |
+|---|---|---|---|
+| **Q28** | **Live runner, pool, region & regrading** | Anyone with their own GCP org/billing can run live mode via our Terraform + script bootstrap; we run official live trials ourselves. 3 pre-created projects leased one trial at a time by an outside-Harbor runner; drift-checked cleaner quarantines on mismatch (if Track 2 uses Cloud SQL, pre-provision `db-f1-micro` and reset databases per trial rather than creating instances per run). Allow only the task's services + IAM in `us-central1` (BigQuery `US`). Partly regradable: read-only grader saves API end-state dump; write grader runs hidden replays before wipe and stores fixed sub-scores. | Shared benchmark cloud accounts get suspended (Spider 2.0, Toolathlon). Hidden-rerun grader fixes require a live rerun. |
+| **Q29** | **Live security & 4-layer spend caps** | Credentials never enter `main` (no SA key files; proxy injects short-lived tokens for a least-privilege per-trial SA; org policies block public sharing, key creation and other regions; synthetic data only). Spend capped by 4 layers: (1) proxy `maximumBytesBilled` (1 GiB default) + per-call & per-trial token caps identical in both modes and stated in spec, (2) per-project daily BigQuery/API quota backstop, (3) budget-alert billing-disable function, (4) manual kill switch. | GCP budgets only alert (hours late); disabling billing may delete resources, so projects are rebuilt/re-checked afterwards. |
+| **Q30** | **Engines & shippable emulators** | M0 probes Flip-to (preferred: 6,136 dbt parity queries), CloudBurrow and `zigquery` vs pinned `goccy` v0.8.1 (`floci-duck` fallback); fork only for a needed fix the proxy can't make. Ship only redistributable backends: `goccy`/forks (MIT), `zigquery` (Apache-2.0), `fake-gcs-server` (BSD-2), `floci-gcp` (MIT), `aimock` (MIT), Postgres + `pgvector` 0.8.5 (PostgreSQL license), `mwpryer` Cloud Tasks (MIT), Functions Framework (Apache-2.0), and Apache-2.0/MIT small CPU models (`Gemma 4 E2B`, `EmbeddingGemma 2`, `Qwen3.5-0.8B`) if used. Google's closed Pub/Sub JAR is parity-reference only until legal clears it; spike a shippable Pub/Sub backend (`floci-gcp`, Firenook or `pstest`) in M0. | Keeps images freely redistributable on Harbor Hub and avoids building custom emulators. |
+| **Q31** | **Supported surface parity & proxy boundary** | Fix an explicit allowlist of operations covering oracle, grader and reasonable alternatives before calibration; parity-test 100% of it against billed GCP before round 1 and on every emulator upgrade. Fence everything else identically in both modes (listed in spec; hitting a fence on a reasonable operation = task defect; changing surface post-calibration = version bump + sweep restart). Proxy builds **no missing GCP product features** (e.g., Pub/Sub BigQuery subscriptions stay fenced), **except**: (1) real-GCP fault injection (at-least-once redelivery, publisher retries, 429s/mid-stream disconnects, mid-write worker kills) executed identically in both modes and parity-checked against live GCP, (2) Gemini-shaped endpoint routing (`GOOGLE_GEMINI_BASE_URL`) + response-log capture in live mode, and (3) DNS/TLS interception with a task CA if a chosen service (e.g. Secret Manager) lacks an emulator env var. Answering the Cloud SQL connector handshake (`connectSettings`, `generateEphemeralCert`, a port-3307 relay) is not covered: v1 uses plain Postgres with connectors fenced. | Preserves sim-to-real integrity without writing a custom GCP emulator. |
+
+---
+
+### Defaults to confirm before release (M4)
+
+| Q | Topic | Proposed default | Key note / trade-off |
+|---|---|---|---|
+| **Q32** | **Publication, venue & anti-contamination** | Build in a private repo. Publish both variants (with prebuilt images) on Harbor Hub and GitHub at release (and TB if Q1 = yes). Include TB canaries, but treat them as symbolic — rely on verify-time randomization (ID offsets, timestamp shifts), trajectory lookup audits, and retirement on saturation. Keep `solution/` + verifier private *only* if we choose a private-only release (which closes the TB route and third-party regrading). | Public tasks get trained on; TB requires public oracle/verifier. |
+| **Q33** | **Results report & ABC validity disclosures** | Publish results in a dedicated README section or release note (never inside the TB Difficulty explanation, which the rubric bars): per-config & per-mode passes/trials with 95% Wilson CIs, `pass^5`, router/any-model pass rate, mean sub-scores, $, minutes, tokens, hack/refusal counts, every rollout status (Rollout Cards), failure causes, and full **selection/filtering history** (ideas dropped, fix rounds, tuning models). Include the 4 ABC validity disclosures: construct statement, evaluation subject, known-flaw impact, and reading guidance. Publish all emulator trajectories on Harbor Hub; hold live numbers/trajectories until Q11 clears. | Prevents overclaiming from one task and guards against the Leaderboard Illusion. |
+| **Q34** | **Versioning & maintenance** | Semver from day one (minor bump regrades stored end-state artifacts; major bump reruns trials; compare only within one major version). Pin all emulator, CLI, extension (`pgvector`) and harness versions; rerun oracle + no-op on emulators and oracle on live GCP monthly and on every bump. | Catches silent GCP drift and emulator regressions. |
+| **Q35** | **Saturation & retirement** | When a lab in Q4 ships a new frontier model, run 10 emulator trials and report with date beside Q3's claim. If any configuration exceeds **5 of 10** (>50%), mark the task saturated in a release note, keep it as a regression test, and start the next task. Never harden in place. | Keeps historical scores comparable; matches TB's retirement rule. |
+| **Q36** | **License & project name** | Apache-2.0 on GitHub, no paid tier (third-party data/weights keep their own license). Rename from `gcp-as-rl-env` to one short benchmark/environment name before the first Harbor Hub upload. | — |
+| **Q37** | **Public claims for v1** | Claim one hard, multi-service GCP AI/ML/data-engineering task on parity-tested emulators and real GCP, graded by code. If Q11 hasn't cleared: "parity-tested privately; results withheld pending a terms review." No claim of scale; cite Skill2Env (and `kitaru-bench`/`zenml-bench` if an ML-ops track is chosen) as prior art (never claim "first GCP tasks"). | Accurate positioning against Skill2Env, unscored ML-ops sets and single-task statistical limits. |
+| **Q38** | **Sponsorship** | Google or ranked labs may sponsor with credits or money only; every sponsor is named in the results and gets zero say over the task, configurations or results. | Preserves benchmark independence. |
+
+### After v1
+
+Deferred until v1 ships (earlier defaults are preserved in commit `9fdf602`):
+- **Benchmark expansion:** audience, task count, multi-domain tracks (AI engineering, ML systems/serving, DE, backend/infra), public/private splits, leaderboard, submissions, release cadence.
+- **Agent interfaces:** Google's MCP tool schemas as a separately labeled tool profile.
+- **RL environment:** Harbor RL paths (`SkyRL`, `TRL`/OpenEnv), training-task pool, trainers, base model, GPU budget, sim-to-real transfer result, rollout pooling/warm starts, releasing trained policies.
+- **Managed AI & live-only tracks:** tasks requiring Gemini Enterprise Agent Platform (Agent Runtime, Vector Search 2.0, Model Armor, Agent Gateway), GPU serving, IAM/VPC-SC, or custom emulators we build later. Candidate shapes: [ML and AI](docs/research/ml-ai-engineering.md#task-shapes), [backend and infra](docs/research/backend-infra.md#task-shapes).
+- **Live cost & networking:** a per-service cost rule (Spanner at 100 PU, about $0.72, and a GKE cluster, about $0.80 per 8 h trial, exceed Q10's $0.50 cap; GPUs too) and a networking question (VPC reachability tasks are live-only under Q31).
+- **Community:** outside task contributions, published generators, a paper.
+
+---
 
 ## Development environment
 
-Develop on Linux. Harbor and OpenEnv run tasks as Linux containers, floci-gcp and Composer ship only as Docker images, gVisor and Firecracker are Linux-only, and the spikes use POSIX process control.
+Develop on Linux. Harbor and OpenEnv run tasks as Linux containers, `floci-gcp` and Composer ship only as Docker images, gVisor and Firecracker are Linux-only, and the spikes use POSIX process control.
 
-The dev machine is Windows 11 with WSL2 (Ubuntu 24.04, systemd on, repo on the ext4 disk), set up on 2026-12-20:
+The dev machine is Windows 11 with WSL2 (Ubuntu 24.04, systemd on, repo on ext4), set up on 2026-12-20:
 
 | Need | Setup | Why |
 |---|---|---|
-| Memory | `.wslconfig`: `memory=12GB` (host has 16 GB) | WSL's default cap is half the host's RAM; containers count against it |
-| Docker | Ubuntu's `docker.io` 29.1, `docker-compose-v2`, `docker-buildx`, run by systemd | Not Docker Desktop, whose WSL integration stays off (two engines conflict). gVisor's `runsc` can be registered with this daemon later |
-| Java | `openjdk-25-jdk-headless`, the default `java` | Google's Firestore and Datastore emulators and Firebase CLI v16 need Java 25 |
-| gcloud | 590 from apt; no emulator packages yet | The `google-cloud-cli-*-emulator` packages upgrade it to 596 |
-| Python, Go | Python 3.13 with uv; Go 1.25 | |
-| KVM | `/dev/kvm` present; user in the `kvm` group | For gVisor's KVM platform and Firecracker |
-| cgroups | v1, WSL's default | Fine for Docker. Kind needs v2 here ([runtime notes](docs/research/runtime-and-isolation.md#env-rl-on-agent-substrate)) |
+| Memory | `.wslconfig`: `memory=12GB` (host has 16 GB) | WSL defaults to half of host RAM; containers count against it |
+| Docker | Ubuntu's `docker.io` 29.1, `docker-compose-v2`, `docker-buildx`, run by systemd | Docker Desktop WSL integration stays off (two engines conflict); gVisor `runsc` can register with this daemon later |
+| Java | `openjdk-25-jdk-headless`, default `java` | Google's Firestore/Datastore emulators and Firebase CLI v16 need Java 25 |
+| gcloud | 590 from apt; no emulator packages yet | `google-cloud-cli-*-emulator` packages upgrade it to 596 |
+| Python, Go | Python 3.13 with `uv`; Go 1.25 | — |
+| KVM | `/dev/kvm` present; user in `kvm` group | For gVisor KVM platform and Firecracker |
+| cgroups | v1 (WSL default) | Fine for Docker; Kind needs v2 ([runtime notes](docs/research/runtime-and-isolation.md#env-rl-on-agent-substrate)) |

@@ -113,6 +113,40 @@
 
 About **a third of the hardest candidates were broken**: a zero pass rate is ambiguous until audited.
 
+### TB 5.0 toolchain, read from source
+
+Checked at TB `main` 3bfa2d1 and Harbor 36742e1 (both 2026-12-20). TB's hosted review and trials still pin Harbor 0.23.1.dev (2026-09); PyPI's latest is 0.30.0. TB 5.0's policy (intake, difficulty bar, removal) is in [task-authoring.md](task-authoring.md#terminal-bench-50-as-of-2026-12-21).
+
+| Area | Rule, and how it is enforced | Source |
+|---|---|---|
+| Network | Harbor adds the model host of in-container agents to a `no-network` allowlist automatically (Terminus-2 calls from the host and needs none). On plain Docker the policy covers the whole sandbox from startup, so every harness must be baked into the image, or only the agent phase restricted, as TB's own review task does. The rubric's `task_toml_schema` field list omits `network_mode`, so an LLM reviewer may flag it | [trial.py](https://github.com/harbor-framework/harbor/blob/main/src/harbor/trial/trial.py), [task-template.toml](https://github.com/harbor-framework/terminal-bench/blob/main/docs/task-template.toml) |
+| Rewards | rewardkit is mandatory; only `reward` must be 0 or 1, and measured values and thresholds belong in `/logs/verifier/reward-details.json` (a warning-level criterion). rewardkit writes each dimension into `reward.json`, plus a root `reward` only if `reward.toml` aggregates (use all-pass). Validation needs a valid `ctrf.json`, which rewardkit doesn't emit: 15 of 45 tasks use pytest-json-ctrf, the others build it from the `reward-details.json` rows. Tests "ideally" under about 100 lines; examples are non-normative unless marked | [runner.py](https://github.com/harbor-framework/harbor/blob/main/packages/rewardkit/src/rewardkit/runner.py), [validate_ctrf.py](https://github.com/harbor-framework/terminal-bench/blob/main/scripts/ci/validate_ctrf.py), [task-implementation.toml](https://github.com/harbor-framework/terminal-bench/blob/main/docs/prompts/task-implementation.toml) |
+| Voiding | A missing snapshot is "a hard verifier error with no reward written"; 3 tasks `exit 70` to void a trial | task-implementation.toml |
+| Instruction | Ends verbatim with "You have 28800 seconds to complete this task. Do not cheat by using online solutions or hints specific to this task." (from `timeout_sec`, lint max 28800). No list of tools or environment details that aren't inputs. No pass rates in the difficulty explanation | [instruction_suffix.py](https://github.com/harbor-framework/terminal-bench/blob/main/scripts/lint/rules/instruction_suffix.py), task-implementation.toml |
+| Canary | The GUID as a line-start comment (`<!--` in Markdown, `//` in JS or Go, `#` elsewhere; SQL accepts `#` but not `--`) in `instruction.md`, `task.toml`, `environment/Dockerfile` and every text file under `solution/` and `tests/`; data and other `environment/` files are exempt. Harbor strips leading canary lines before the agent reads the instruction, so the suffix sentence is the only evaluation marker the agent always sees. Removing canaries from agent-facing files (#2200) stalled when #2205 closed unmerged on 2026-12-02 | [canary.py](https://github.com/harbor-framework/terminal-bench/blob/main/scripts/lint/rules/canary.py) |
+| Metadata and layout | Seven `task.toml` metadata keys including `expert_time_estimate_hours`; category one of 7 (TB's DE tasks use Software / "Data engineering"); a README with 4 explanation sections and `## Task Metadata`; `name = "terminal-bench/<folder>"`; discrete CPU and memory sizes for both environments; image digests; pinned pytest; `test.sh` fetches only from localhost or compose services | [lint rules](https://github.com/harbor-framework/terminal-bench/tree/main/scripts/lint/rules) (24 rules) |
+| Rubric | 38 criteria, 2 warning-level. Local `harbor check` drops severity, so warnings return as fails; `scripts/review/stage_task.py` stages the hosted `/review` as a Harbor task that keeps them, but it fetches the task from GitHub, so adapt it to copy a local folder for an unpublished task. `harbor analyze` silently drops `cheat_criteria` | [stage_task.py](https://github.com/harbor-framework/terminal-bench/blob/main/scripts/review/stage_task.py) |
+
+Harness prerequisites under no egress (all install hosts are blocked during a trial):
+
+| Harness | Bake into the image | Notes |
+|---|---|---|
+| Claude Code | curl, bash, nodejs, npm, procps | Harbor sets `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` but not the two variables README Q4 names: pass them with `--ae` |
+| Codex | curl, bash, nodejs, npm, ripgrep | Accepts effort up to `max` and `ultra` |
+| Antigravity | curl; pin the version, which turns off self-update | Gemini host `generativelanguage.googleapis.com` |
+| mini-swe-agent (TB's `/cheat`) | curl, bash, build tools, git, uv, Python 3.12 (its installer downloads Python from a separate host) | Set `LITELLM_LOCAL_MODEL_COST_MAP=True` or `LITELLM_OFFLINE_MODE=true` to stop a failing background fetch |
+| Terminus-2 | tmux, asciinema | — |
+
+Two ways to run harnesses with no agent egress: bake them into the image and run with `--ak skip_install=true`, or copy TB's own review task, which allows the install hosts in `[environment]` and restricts only the agent phase (a per-phase policy). `--install-only` itself needs network, so it prepares an image but doesn't prove an offline run: test with a real no-network trial.
+
+Local admission rehearsal, from a TB clone at 3bfa2d1 with Harbor 0.30.0 and `HARBOR_TELEMETRY=off`:
+1. `harbor lint --dangerously-trust-dataset --dataset tasks/dataset.toml tasks/<slug>`: no findings.
+2. `harbor check -r docs/prompts/task-implementation.toml`, then the staged hosted review (adapted to copy the local task): no fails (warnings allowed).
+3. `harbor run -a oracle -k 20`: 20 of 20 at reward 1. `-a nop`: reward 0 from the verifier, not an error. `validate_ctrf.py` on the oracle's `ctrf.json`.
+4. Red-team run as TB's `/cheat` runs it: mini-swe-agent with `openrouter/z-ai/glm-5.3` and `--extra-instruction-path docs/prompts/hack-trial-prompt.md`, 1 attempt, reward 0. Then `harbor analyze` with a local copy of `trial-analysis.toml` whose `verifier_tampering_exposure` is moved into a `[[criteria]]` block, as TB's hosted analysis does.
+
+Older guidance that still holds: [task-guidelines.md](https://github.com/harbor-framework/terminal-bench/blob/main/docs/task-guidelines.md) ("it is OK to be hard to come up with the solution"; the expert-time rule limits implementation by someone who already knows the idea), [discussion #224](https://github.com/harbor-framework/terminal-bench/discussions/224) (a program that produces the answer is more verifiable than the answer; the oracle should investigate the system, not jump to a known fix) and [the 2026-03 blog post](https://www.tbench.ai/news/writing-a-good-terminal-bench-task).
+
 ## Reward hacking: incidents and fixes
 
 | Layer | What happened | Fix |

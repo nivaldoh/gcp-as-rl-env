@@ -1,10 +1,10 @@
 # Prior art: cloud-platform agent benchmarks and RL environments
 
-*Checked 2026-12-19.* This note covers work at the cloud-API level. Adjacent families (SRE/Kubernetes, IaC, security, general tool use) are in [adjacent-benchmarks.md](adjacent-benchmarks.md).
+*Checked 2026-12-19; Skill2Env, TermiGen and kitaru-bench updated 2026-12-21.* This note covers work at the cloud-API level. Adjacent families (SRE/Kubernetes, IaC, security, general tool use) are in [adjacent-benchmarks.md](adjacent-benchmarks.md).
 
 **Verdict: no.** There is no dedicated, reusable open-source RL environment for GCP or BigQuery. What exists falls into six groups:
 - small GCP slices inside general benchmarks (3–8 tasks each);
-- GCP tasks on mocks: Skill2Env's 154 on per-task LLM-written mocks; a few on shared mocks (LOCA-bench's SQLite-backed MCP mock, infrafactory's fakegcp);
+- GCP tasks on offline doubles: Skill2Env's 154, mostly on per-task LLM-written mocks (5 on Google's Firestore emulator); a few on shared mocks (LOCA-bench's SQLite-backed MCP mock, infrafactory's fakegcp);
 - one BigQuery benchmark that runs on an emulator or real BigQuery (NovaMart Bench);
 - eval-only harnesses and task kits that need a real GCP project;
 - Kubernetes-level environments that merely run on GKE;
@@ -14,20 +14,20 @@
 |---|---|---|
 | Prime Intellect Environments Hub | 2,147 environments (2,159 on 2026-12-20) | 0 by name, description or tags. 0 of ~2,129 dependency manifests import `google-cloud-*`, `bigquery`, `gcsfs`, … (7 import `boto3`). About 40 are data/SQL/dbt environments, none on GCP ([de-benchmarks-catalog.md](de-benchmarks-catalog.md#rl-environments-on-data-and-sql)) |
 | Hugging Face Spaces | 4,723 tagged `openenv`; 7,552 RL-tagged | 0 |
-| Harbor | GitHub `registry.json`: 80 entries (75 datasets). The self-service [Harbor Hub](https://hub.harborframework.com): 539 dataset packages | Skill2Env's GCP/Firebase-skill tasks (below), and 12 TermiGen tasks with GCP names that use plain files and no GCP API |
+| Harbor | GitHub `registry.json`: 80 entries (75 datasets). The self-service [Harbor Hub](https://hub.harborframework.com): 539 dataset packages (544 on 2026-12-21) | Skill2Env's GCP/Firebase-skill tasks (below). In `termigen-environments` (3,566 tasks), a few have GCP names (`gcp_*`, `bigquery_*`, `google_pubsub_subscriber`); all are file-based, with no GCP API or emulator (2026-12-21) |
 | OpenEnv `envs/`, NeMo Gym, SkyRL-gym, rLLM, AgentGym, HUD | OpenEnv 48; NeMo Gym 233 resources servers | 0, apart from two NeMo Gym servers: `toolathlon_verified` (real GCP) and `spider2_lite`, which uses only Spider 2.0-Lite's SQLite tasks. NeMo Gym has 4 SQL servers in all; `bird_sql` grades Spark SQL and PostgreSQL answers against SQLite gold |
 | Commercial vendor directories (rl-list, AlignList, others) | rl-list and AlignList 42 vendors each; others smaller | No public cloud, DevOps or SRE environments. Catalogs are private, and labs do buy cloud environments privately: [SemiAnalysis](https://newsletter.semianalysis.com/p/rl-environments-and-rl-for-science) lists "AWS terminals" among them |
 
 **Positioning we can defend:**
 - **Claim:** the "first dedicated, reusable GCP RL environment on shared, fidelity-tested emulators, with a task suite and standard RL interfaces".
-- **Don't claim:** the first GCP tasks without a real cloud. Skill2Env runs 154 on per-task mocks written by an LLM, vfs-bench and DTAP run a handful on goccy's emulator, and NovaMart Bench runs one data estate on bqemulator.
+- **Don't claim:** the first GCP tasks without a real cloud. Skill2Env runs 154 offline, reaching Agent Platform and the Gemini API as well as GKE, Firebase and BigQuery; vfs-bench and DTAP run a handful on goccy's emulator, and NovaMart Bench runs one data estate on bqemulator. Nor the first MCP-server-building or judge-calibration tasks (Skill2Env, kitaru-bench; unscored, 2026-12-21).
 
 ## GCP: closest existing work
 
 | Project | What it is | Backend | Reward | License | Take from it |
 |---|---|---|---|---|---|
 | [agentvfs/vfs-bench](https://github.com/agentvfs/vfs-bench) | Benchmark comparing agent interfaces; re-hosts Toolathlon's 8 GCP tasks locally (8 of VFS-Bench 1.0's 200 tasks; 1,820 tasks repo-wide) | **goccy/bigquery-emulator 0.8.1** (pinned by digest) + fake-gcs-server + a Logging fake, behind a [BigQuery fidelity proxy](https://github.com/agentvfs/vfs-bench/blob/main/vfs-bench-1/server/bq/proxy.py) ([compose](https://github.com/agentvfs/vfs-bench/blob/main/vfs-bench-1/docker/compose.yml)) | Original verifier on frozen emulator state; `reward = float(exit == 0)`, zeroed if protected files changed | MIT | **Closest precedent, and reusable**: proxy, token stub, fixtures, verifier ports, Harbor export. Its newer package runs one network-less container per trial |
-| [NVlabs/Skill2Env](https://github.com/NVlabs/Skill2Env) (NVIDIA paper "Skill2Env: Reinforcing Agents with Collective Skills"; arXiv 2609.33772 is an unrelated paper of the same name) | Turns agent skills into Harbor tasks. 154 of its 7,496 Hub tasks come from Google Cloud and Firebase skills (GKE 78, Firebase 28, BigQuery 8, …). Reported Terminal-Bench 2.1 gains from RL on its tasks are unverified | Per-task offline mocks ("local `bq`/`gcloud` emulators") written by an LLM during synthesis; no network | Rubric verifiers over output artifacts; a task is kept if the oracle passes and a no-op run fails | Apache-2.0 (code) | **Largest GCP task set, and a positioning risk.** The mocks' semantics and error shapes are unverified. Copy the skill → blueprint → task pipeline. Run its GCP tasks on our emulators as a baseline; training-only (public, LLM-generated) |
+| [NVlabs/Skill2Env](https://github.com/NVlabs/Skill2Env) (NVIDIA paper "Skill2Env: Reinforcing Agents with Collective Skills"; arXiv 2609.33772 is an unrelated paper of the same name) | Turns agent skills into Harbor tasks. 154 of its 7,496 Hub tasks come from Google Cloud and Firebase skills (GKE 78, Firebase 28, Agent Platform 22, Gemini API 10, BigQuery 8, …), plus Model Armor, MCP-server and judge-audit tasks ([coverage](rl-env-market.md#open-supply-by-domain)). No public scores (2026-12-21). Reported Terminal-Bench 2.1 gains from RL on its tasks are unverified | Per-task offline mocks ("local `bq`/`gcloud` emulators") written by an LLM during synthesis; 5 of the 28 Firebase tasks run Google's Firestore emulator inside the agent's container; no network | Code-only `test.sh` sub-scores in every Firebase task (`rubric.md` is a side file). Graders run in the agent's container, and some import files the agent can edit. A task is kept if the oracle passes and a no-op run fails | Apache-2.0 (code) | **Largest GCP task set, and a positioning risk.** The mocks' semantics and error shapes are unverified. Copy the skill → blueprint → task pipeline, but grade outside the container. Run its GCP tasks on our emulators as a baseline; training-only (public, LLM-generated) |
 | [AI-secure/DecodingTrust-Agent-Platform](https://github.com/AI-secure/DecodingTrust-Agent-Platform) (DTAP), [`dt_arena/envs/bigquery`](https://github.com/AI-secure/DecodingTrust-Agent-Platform/tree/main/dt_arena/envs/bigquery) | Agent red-teaming platform with a BigQuery environment | goccy emulator seeded per task (`sandbox_init.py`) + an 8-tool FastMCP BigQuery server | Judge that checks state | Apache-2.0 | Architecturally closest to our plan, but only 3 BigQuery tasks (all red-team) and no RL API |
 | [vladkol/gcloud-harbor-task-skill](https://github.com/vladkol/gcloud-harbor-task-skill) | Agent skill that writes Harbor tasks for **real** GCP; 9 example tasks (4 BigQuery/data) | Live project; a metadata-server sidecar hands out per-stage tokens ([architecture](https://github.com/vladkol/gcloud-harbor-task-skill/blob/main/skills/create-google-cloud-task/references/architecture.md)) | gcloud/bq state checks + LLM judge | Apache-2.0 | Blueprint for our production-mode eval track. An eval kit, not a suite; every trial needs a paid project |
 | [hkust-nlp/Toolathlon](https://github.com/hkust-nlp/Toolathlon) (+ [NeMo Gym `toolathlon_verified`](https://github.com/NVIDIA-NeMo/Gym/tree/main/resources_servers/toolathlon_verified)) | General tool-use benchmark (ICLR 2026); 8 of 108 tasks use BigQuery, GCS and Logging. Its public evaluation service was suspended on 2026-12-09 | **Real GCP** (paid credentials) | Per-task pass/fail scripts | MIT / Apache-2.0 | Task designs and checkers to port. NeMo's RL wrapper is experimental and warns its reward is tamperable (grading runs in the agent's container) |
@@ -72,6 +72,7 @@ Google publishes no GCP-operations task suite, but its teams publish the pieces 
   - [JaySingh79 gcloud spec](https://github.com/JaySingh79/GCP-Specialist-Coding-Agent) (253 task specs, no grader; useful schema template);
   - TermiGen's GCP-named tasks.
 - [eigent-ai/toolathlon_gym](https://github.com/eigent-ai/toolathlon_gym) re-hosts Toolathlon locally but *dropped* the Google Cloud tasks: BigQuery is the hard piece to localize.
+- kitaru-bench (ZenML, 37 Harbor Hub tasks, 2026-11-22) is not GCP, but already holds unscored AI-ops versions of our shapes: budgeted backfill, idempotent re-import, judge calibration ([details](rl-env-market.md#open-supply-by-domain)).
 - GCP-tool training data is scarce. EMGENA sells BigQuery MCP and GCP-security trajectory packs on Hugging Face (small CC BY-NC teasers): data, not environments.
 
 ## AWS
@@ -136,6 +137,6 @@ Azure emulators (floci-az, LocalStack for Azure, Microsoft's single-service emul
   - Agent Sandbox / env-rl;
   - `google/skills`;
   - any Gemini Cloud Assist evaluation.
-- **Skill2Env releases:** the GCP task count, and whether its mocks improve.
+- **Skill2Env and kitaru-bench:** the GCP task count, whether Skill2Env's mocks improve, and any public scores.
 - **Emulator releases:** floci-gcp's coverage and fidelity, Vera's Compute Engine emulator, new GCP emulators, LocalStack for GCP (a waitlist for a private preview opening early 2027; [details](emulators.md#mocks-tooling-and-watch-list)), young challengers such as spanbolt and Firenook ([catalog](emulator-catalog.md)), and the AWS Emulator's fidelity method ([emulators.md](emulators.md)).
 - **Code releases** from the two research lines above (CloudEmu, CloudFS/InfraCTF), and the managed-cloud tasks planned for [InfraBench](adjacent-benchmarks.md#sre-kubernetes-and-aiops).

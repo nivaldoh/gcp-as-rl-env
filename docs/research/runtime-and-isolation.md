@@ -26,7 +26,9 @@ agent sandbox ──(tools: MCP / CLI / SDK)──▶ fidelity proxy ──▶ e
 
 What matters here:
 - **Compose support and network caveats differ by provider** ([harbor.md](harbor.md#network-policy-and-providers)). Local Docker under a restricted network breaks multi-service compose; test our compose variant under `no-network` on every target provider.
-- **Docker inside the sandbox:** goccy runs as a plain Linux process. floci-gcp ships as a Docker image, and its container-backed services (Cloud Run, Cloud SQL, Kafka, GKE, its BigQuery engine) need a Docker socket, which means DinD or a privileged sidecar.
+- **Docker inside the sandbox:** goccy runs as a plain Linux process. floci-gcp ships as a Docker image, and its container-backed services (Cloud Run, Cloud SQL, Kafka, GKE, its BigQuery engine) need a Docker socket, which means DinD or a privileged sidecar. Under gVisor, Docker needs runsc `--net-raw` (plus `--allow-packet-socket-write` for Docker 28+), dockerd `--iptables=false` and a tmpfs overlay upper layer; published ports then do nothing, so nested services need `--network=host` ([guide](https://gvisor.dev/docs/tutorials/docker-in-gvisor/), 2026-12-21).
+- **Kubernetes in the sandbox:** kind needs privileged containers and cgroup namespaces, so it fails on every gVisor venue below; k3s in Docker also needs `--privileged` (untested under gVisor). Privileged containers run on local Docker and Harbor's GKE provider ([providers](harbor.md#network-policy-and-providers)); on Modal's VM runtime, kind is untested. Modal's GPU sandboxes are gVisor-only, so GPUs and Docker sidecars don't mix. kwok needs no privileges ([catalog](emulator-catalog.md#kubernetes)).
+- **Sidecar sizing:** Harbor's Docker and Modal paths cap CPU and memory on `main` only, and TB's size lint checks only `[environment]` and `[verifier.environment]`, so set `cpus` and `mem_limit` on every sidecar. With no compose volumes allowed, model weights are baked into images (Gemma 4 E2B at Q4_K_M adds 3.1 GB).
 - **Still unmeasured:** emulator density at 100+ instances per node, and gVisor/Firecracker overhead.
 
 **Managed venues** (checked 2026-12-19). None supplies cloud environments; the first four consume Harbor or OpenEnv tasks.
@@ -35,7 +37,7 @@ What matters here:
 |---|---|---|
 | [GKE Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) (Apache-2.0) | gVisor sandboxes with warm pools on GKE; clients for Harbor, Gymnasium, NeMo Gym and OpenHands. Google's [RL post](https://cloud.google.com/blog/products/containers-kubernetes/accelerate-agentic-rl-with-gke-agent-sandbox) cut time to first command from 44–85 s to 1.1–8.8 s | Its Harbor backend runs one container per trial and **rejects Compose tasks**: emulators must live in the task image |
 | [gke-labs/env-rl](https://github.com/gke-labs/env-rl) (alpha, on [Agent Substrate](https://github.com/agent-substrate/substrate)) | gVisor environments with memory-and-disk checkpoints, golden snapshots, forks and warm pools; Harbor, NeMo Gym, OpenHands, E2B and uni-agent providers; verl and TRL GRPO examples | Same one-container limit. The closest match to our reset model ([below](#env-rl-on-agent-substrate)) |
-| [Harbor eval on the Gemini platform](https://developers.googleblog.com/evaluating-sandbox-agents-with-harbor-on-gemini-platform/) (Preview since 2026-12-16) | One gVisor VM per agent-and-model configuration, up to 10 tasks in parallel | Eval only; Compose service-name DNS "can fail under gVisor"; `network_mode` does **not** restrict egress in the Preview; Google's own agent harness only, for now |
+| [Harbor eval on the Gemini platform](https://developers.googleblog.com/evaluating-sandbox-agents-with-harbor-on-gemini-platform/) (Preview since 2026-12-15) | One gVisor VM per agent-and-model configuration, 10 tasks in parallel by default | Eval only; Compose service-name DNS "can fail under gVisor"; `network_mode` does **not** restrict egress in the Preview; Google's own agent harness only, for now |
 | [Microsoft Foundry RL Environments](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/rl-infrastructure-in-foundry-own-your-intelligence/4580110) (private preview) | Managed RL over OpenEnv, Harbor or JSONL tasksets; graders in a separate pre-warmed sandbox pool | Azure-hosted |
 | AWS [Nova Forge](https://aws.amazon.com/blogs/machine-learning/custom-reward-functions-for-multi-turn-reinforcement-learning-with-amazon-nova-forge/) "bring your own orchestration", SageMaker multi-turn RL | The customer hosts the environment and returns a reward per rollout | Nova Forge needs a subscription |
 
@@ -99,6 +101,9 @@ Read from the client libraries' source on 2026-12-20. A variable works only in t
 | Spark (Dataproc stand-in) | GCS connector `fs.gs.storage.root.url` (REST only) with `fs.gs.auth.type=UNAUTHENTICATED`; BigQuery connector `bigQueryHttpEndpoint` and `bigQueryStorageGrpcEndpoint` | The BigQuery connector needs TLS gRPC; goccy serves plaintext gRPC only ([#259](https://github.com/goccy/bigquery-emulator/issues/259)); untested |
 | Airflow (Composer stand-in) | Connection field `is_anonymous`; `BigQueryHook.get_client` honors `BIGQUERY_EMULATOR_HOST` | `get_conn` (the DB-API cursor) ignores it and reaches real BigQuery; `api_endpoint_override` exists in only about 16 hooks. composer-local-dev mounts the host's gcloud credentials: set `CLOUDSDK_CONFIG` to an empty directory |
 | Emulators that call other emulators | Set every peer variable explicitly (goccy → `STORAGE_EMULATOR_HOST`; fake-gcs-server → `PUBSUB_EMULATOR_HOST`), or point unused ones at a dead port | Unset, goccy reads real GCS and fake-gcs-server publishes to real Pub/Sub with ADC |
+| Cloud SQL Auth Proxy, connectors, `gcloud sql connect` | `--sqladmin-api-endpoint` (Auth Proxy) or `sqladmin_api_endpoint` (Python) pointing at a backend that serves `connectSettings` and `generateEphemeralCert` ([which do](emulator-catalog.md#databases)). GA `gcloud sql connect` runs the Auth Proxy, so the image needs the `cloud-sql-proxy` component and `psql` | Every connector dials port 3307 on the address `connectSettings` returns (only Go's `WithDialFunc` can redirect it), so something must listen on 3307 there |
+| AlloyDB connectors | The API endpoint of a backend serving `GetConnectionInfo` and `GenerateClientCertificate` over TLS (CloudBurrow only) | The Python connector (v1.16.0) speaks only TLS gRPC and dials 5433; plaintext emulator endpoints fail |
+| google-genai SDKs, ADK | `GOOGLE_GEMINI_BASE_URL` or `GOOGLE_VERTEX_BASE_URL` to a [stand-in](emulator-catalog.md#ai-services), plus a fake ADC | Vertex mode skips the ADC lookup only when a base URL is set and no project is given (egress untested). The Gemini configuration's agent host is also the task's API ([README Q20](../../README.md#defaults-to-confirm-before-building-m2)) |
 | Defense in depth (untested) | `GOOGLE_CLOUD_UNIVERSE_DOMAIN` set to an unresolvable domain, so a client that missed its override builds unreachable hostnames | Read by Python api-core, Python Storage and Bigtable, C++, Beam and Airflow, not by every client: the egress test stays mandatory. It also disables Airflow's `api_endpoint_override`, breaking Airflow's routing to emulators; CloudBurrow found it breaks some clients whichever way it is set |
 
 ### BigQuery (goccy)
@@ -122,6 +127,13 @@ Read from the client libraries' source on 2026-12-20. A variable works only in t
 
 **Egress test (CI):** run each client recipe in a sandbox whose network denies everything except the proxy, and assert that no DNS lookup or TCP connection to `*.googleapis.com` happens (or `*.amazonaws.com`, if AWS backends are added). Missing credentials are not enough: anonymous paths (goccy, Python Storage reading public buckets) succeed without any. CloudBurrow's bq test is a template.
 
+### Proposal: DNS and TLS interception
+
+*Proposed 2026-12-21; untested. [README Q31](../../README.md#defaults-to-confirm-before-building-m2) allows it (third exception) when a chosen service has no emulator variable.* The sandbox resolves the task's `*.googleapis.com` hosts (and `*.run.app`) to the proxy and trusts a per-task CA through the system store, `REQUESTS_CA_BUNDLE` (requests uses certifi), `GRPC_DEFAULT_SSL_ROOTS_FILE_PATH`, `CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE` and `NODE_EXTRA_CA_CERTS`. Endpoint variables stay a fallback.
+- **It reaches what overrides can't:** Secret Manager, AlloyDB's and Spanner's TLS-only gRPC, and Cloud Run invocations. Precedent: gcloud-rs's mock internet ([catalog](emulator-catalog.md#watch-list-and-skipped)).
+- **Same in both modes:** the live proxy terminates TLS anyway to inject tokens ([README Q29](../../README.md#defaults-to-confirm-before-building-m2)), so the CA doesn't reveal the mode. For live Cloud SQL the proxy rewrites `ipAddresses` to itself and relays 3307 to the instance unterminated; connectors check the certificate's instance name, not the IP (unverified).
+- **What changes:** README Q20's egress test would assert that task hosts resolve only to the proxy, not that none resolves. Model API hosts must pass through untouched under every README Q23 harness (untested).
+
 ## Real-cloud track
 
 This covers production-mode evals and differential tests.
@@ -143,6 +155,24 @@ This covers production-mode evals and differential tests.
   - Note that its BigQuery "downscoping" is subject to the Credential Access Boundary limit above.
   - Its author's [gcloud-hosted-harbor](https://github.com/vladkol/gcloud-hosted-harbor) (Harbor on Cloud Run) blocks task containers from the real metadata server with iptables: do the same on any GCP-hosted runner.
 - **VPC Service Controls and org-policy constraints need an organization** for real-cloud tests. Locally nothing models them faithfully: Noctaxris-GCP enforces two org-policy constraints and a light perimeter check, and KCC's mocks store both as CRUD only ([catalog](emulator-catalog.md#security-identity-and-observability)).
+
+#### Live cost per trial
+
+Smallest units at list price, us-central1, 2026-12-21, against [README Q10](../../README.md#key-decisions-answer-before-m0)'s $0.50 cap and README Q22's 8-hour limit. Google gives no creation times except AlloyDB Express's; Cloud SQL "can take several minutes" (third parties report 3–20), so M0's live spike measures them.
+
+| Resource | Price | Minimum bill | 8-h trial | Within $0.50? |
+|---|---|---|---|---|
+| Cloud SQL `db-f1-micro` + 10 GB SSD | ~$0.013/h | One minute | ~$0.10 | Yes. Shared-core tiers exist only in the Enterprise edition: pass `--edition=enterprise` |
+| + Memorystore for Valkey `shared-core-nano` | $0.0318/h; no free tier | None stated | ~$0.36 together | Yes |
+| Cloud SQL Enterprise, 1 vCPU / 3.75 GB | ~$0.07/h | One minute | ~$0.56 | No; Enterprise Plus costs more (~$0.25/h for N2 2 vCPU) |
+| Spanner Standard, 100 PU | ~$0.09/h | **One hour** | ~$0.72 | Only for trials up to 5 h |
+| Bigtable, 1 node | $0.65/h | One hour | $5.20 | No |
+| AlloyDB Express (Preview), 1 CU | $0.115/h (us-west1; no us-central1 row) | Scales to zero | ~$0.92 if busy throughout | Only if mostly idle. Ready in ~2 s over public DNS; no Terraform |
+| Cloud Run L4 GPU | ~$0.67/h, GPU alone | One minute | ~$5.40 | No |
+| GKE cluster fee | $0.10/h | — | $0.80 | No, except one zonal or Autopilot cluster per billing account, which a $74.40 monthly credit covers |
+
+- **Memorystore for Valkey is reachable only through Private Service Connect.** A `gcp-memorystore` service connection policy must exist per network and region before create. The live VM reaches a trial project's instance through a Shared VPC host network, or through PSC endpoints registered in its own VPC (up to 20 VPCs per instance; [multi-VPC](https://docs.cloud.google.com/memorystore/docs/valkey/about-multiple-vpc-networking)). Create instances with cluster mode disabled: it is on by default, and cluster discovery returns node IPs a relay would have to rewrite.
+- **Per-trial quotas:** Memorystore allows 10 creates or deletes a minute per project; Firestore 100 databases per project, with 5 minutes before an ID is reused; Cloud Tasks may block a deleted queue's name for up to 3 days, so use per-trial queue IDs.
 
 ### AWS (background)
 
