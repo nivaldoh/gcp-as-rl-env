@@ -12,7 +12,7 @@ This repo holds research and planning for an RL environment and benchmark for Go
 | `docs/research/` | One note per topic. Its `README.md` is the index, with the verdict, the recommended stack and its own "open questions to settle early" numbered 1–9. The plan cites these as "research open question N", which is a different numbering from the README's Q-numbers |
 | `docs/research/reference/` | Trimmed upstream snapshots and CSV inventories (data-engineering benchmarks, GCP emulators) |
 | `spikes/` | Throwaway evaluation code. Its conclusions belong in `docs/research/` |
-| `dev/` | Local only (gitignored). `dev/machine.md` lists dev-machine quirks: read it before installing tools or downloading binaries |
+| `dev/` | Local only (gitignored). `dev/machine.md` lists dev-machine quirks: read it before installing tools or downloading binaries. `dev/glossary.md` defines the project's terms |
 
 ## Working on the docs
 
@@ -20,7 +20,7 @@ This repo holds research and planning for an RL environment and benchmark for Go
 - Writing should be lean, clean, concise, concrete. Prioritize simpler language that lowers cognitive load, as opposed to slop. Avoid excessive verbosity, ambiguity, bloat and hard-to-read terminology.
 - Prefer tables to prose, and link to sources instead of copying them. Date-stamp facts that drift, such as stars, versions and statuses. Raw output goes in the scratchpad, or trimmed into `reference/` or a spike, never in full.
 - The README and `docs/research/` cite each other's Q-numbers and heading anchors (for example `README Q42` and `README.md#answer-now`). If you renumber questions or rename headings, grep for those references and update them.
-- The terms used throughout (v1, eval vs training tasks, emulator/live/paired mode, panel, goccy, floci-gcp, the proxy) are defined at the start of the README's open questions.
+- The terms used throughout (v1, eval vs training tasks, emulator/live/paired mode, panel, goccy, floci-gcp, the proxy) are defined in `dev/glossary.md`.
 
 ## Planned architecture
 
