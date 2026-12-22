@@ -347,8 +347,8 @@ Fee anchors (2026-12-21): METR $200–350/h; RE-Bench about $1,855 per 8 h exper
 In order. Each line names the README question it touches.
 
 1. **Idea.** One deep concept from real GCP work ([projects](gcp-customer-projects.md)); write the construct statement and what it excludes (Q33).
-2. **Rules first.** List every graded rule and every case type in the hidden copies; confirm each is stated in the instruction or a named normative spec file and appears in the visible data (Q22, Q24).
-3. **Kill test.** Prototype with every rule stated, plus one hinted run naming the hazards. Run each calibration configuration 3 times; drop at >1 of 6, before any fix round (Q4, Q9).
+2. **Rules first.** List every graded rule and every case type in the hidden copies; confirm each is stated in the instruction or a named normative spec file, and is shown once in the sample or announced (Q22, Q24, Q41).
+3. **Kill test.** Prototype with every rule and hazard stated. Run each calibration configuration 3 times; drop at >1 of 6, before any fix round (Q4, Q9).
 4. **Proposal.** TB's one-page, five-section format, human-written (Q9, Q13).
 5. **Spec.** Short human-written instruction; exact schemas; examples labeled; every limit disclosed; time stated; the run contract; headless with a non-action outcome (Q6, Q10, Q22).
 6. **Environment.** Generated data, no public sets; decoys with evidence; no local grader copy; no timing dependence; supported surface parity-tested (Q27, Q31).
@@ -388,7 +388,7 @@ In order. Each line names the README question it touches.
 
 ### Conflicts with the consolidated README
 
-*Found 2026-12-21 by the research beyond DE, against the README as rewritten that day (Q1–Q38, v1 led by AI, agent and ML-serving work). Folded into the README the same day, still awaiting your confirmation. Track numbers are from before the reorder: Track 3 here is now Track 4.*
+*The README has since replaced its tracks with ideas A–G (2026-12-21, [candidates](../../README.md#choosing-the-task)). Found 2026-12-21 by the research beyond DE, against the README as rewritten that day (Q1–Q38, v1 led by AI, agent and ML-serving work). Folded into the README the same day, still awaiting your confirmation. In this table Track 1 is the LLM usage ledger (now a fallback), Track 2 is idea D and Track 3 is the dropped agent-eval track; the kill test has moved from M1 to stage D0.*
 
 | README | Says now | Evidence | Proposed |
 |---|---|---|---|

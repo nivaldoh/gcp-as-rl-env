@@ -238,7 +238,7 @@ Cloud Storage notifications to Pub/Sub are implemented in floci-gcp and, since v
 
 | Seed | Inspired by | Crux and its evidence | Main risk |
 |---|---|---|---|
-| 1. Fee ledger with caps and back-dated rule changes | Indian bank (Searce), Delivery Hero billing | Stated rules over daily cutoffs, with postings that can't be undone. This is the mechanism of freight-dispatch-shift (an Operations task), the one stated-rules task that has held so far. The README's [lead track](../../README.md#choosing-the-task), an LLM gateway's token ledger, reuses it ([shape 1](ml-ai-engineering.md#task-shapes)) | Drifting into clerical arithmetic, which TB rejects (#3020) |
+| 1. Fee ledger with caps and back-dated rule changes | Indian bank (Searce), Delivery Hero billing | Stated rules over daily cutoffs, with postings that can't be undone. This is the mechanism of freight-dispatch-shift (an Operations task), the one stated-rules task that has held so far. An LLM usage ledger is the same idea ([shape 1](ml-ai-engineering.md#task-shapes)). Adjustments only add up, so it may be easier than freight's replanning; the README keeps ledgers as a [fallback](../../README.md#choosing-the-task) | Drifting into clerical arithmetic, which TB rejects (#3020) |
 | 2. Ad attribution and billing from partner file drops | Delivery Hero, Target Roundel, Moloco, Credit Karma's feed checks | The same mechanism. Each day's statement is final; late clicks and restated files become adjustments; a day isn't published until its manifest is complete (Q6) | goccy MERGE: no subquery source, and it silently accepts several source rows per target. Restatements must be declared in a manifest, not inferred |
 | 3. Multi-cloud cost ledger | Alphaus | The same mechanism, monthly. Closed months are final, and a newer export of the open month replaces the old one | The providers' export behavior must be stated as a spec, not left to their docs |
 | 4. Erasure and consent over identity clusters | Yahoo, Angler AI | Stated link and consent rules, clusters that split on erasure, and deletion that can't be undone. Untested in this form | Entity resolution alone saturated (telecom-entity-resolution 20/20). Many case types to state and show |
@@ -270,7 +270,7 @@ Cloud Storage notifications to Pub/Sub are implemented in floci-gcp and, since v
 Three ideas are not recommended:
 - **Repairing several silent faults** (Nordnet, ZOZO) is planted-bug repair, which saturated ([ML](#ml-engineering-projects)).
 - **Converting legacy SQL behind a parity gate** (Vodafone CZ, Pythian) depends on dialect traps that appear only on hidden data, unless the visible legacy outputs show every one. And goccy reports no real bytes scanned, so a bytes budget needs the proxy's estimator (Q25).
-- **Batch LLM enrichment** (Benesse, Scribd, Wayfair) works only with a grader-owned stand-in for the model, which makes it seed 7 with different payloads.
+- **Batch LLM enrichment** (Benesse, Scribd, Wayfair) works only with a grader-owned stand-in for the model. With retries as the crux it is seed 7 with different payloads. With a scarce daily budget as the crux it is README idea A ([shape 9](ml-ai-engineering.md#task-shapes)).
 
 Even freight-dispatch-shift, the mechanism behind seeds 1–3, is now "close to solving all". So every seed needs the kill test first: build a prototype with every rule stated, run each calibration configuration 3 times, and drop the seed at more than 1 pass in 6 ([task-authoring](task-authoring.md#choosing-the-crux), folded into README Q9).
 
